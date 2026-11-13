@@ -163,7 +163,19 @@ class ExecutionOrchestrator:
                     import asyncio
                     await asyncio.sleep(2 ** attempt) # Exponential backoff
 
-            # Build success result
+            # Determine success from workflow_result if possible
+            workflow_success = True
+            errors = []
+            if hasattr(workflow_result, "success"):
+                workflow_success = getattr(workflow_result, "success")
+                if not workflow_success and hasattr(workflow_result, "message"):
+                    errors.append(getattr(workflow_result, "message"))
+            elif isinstance(workflow_result, dict) and "success" in workflow_result:
+                workflow_success = workflow_result["success"]
+                if not workflow_success and "message" in workflow_result:
+                    errors.append(workflow_result["message"])
+
+            # Build result
             completed_at = datetime.utcnow()
             execution_time = (completed_at - started_at).total_seconds()
 
@@ -171,8 +183,9 @@ class ExecutionOrchestrator:
                 request_id=request.request_id,
                 plugin_name=request.plugin_name,
                 workflow_name=request.workflow_name,
-                success=True,
+                success=workflow_success,
                 output=self._extract_output(workflow_result),
+                errors=errors,
                 started_at=started_at,
                 completed_at=completed_at,
                 execution_time=execution_time,

@@ -6,6 +6,7 @@ export interface WorkflowEvent {
   timestamp: string;
   message?: string;
   event_type?: string;
+  payload?: any;
 }
 
 export const eventService = {

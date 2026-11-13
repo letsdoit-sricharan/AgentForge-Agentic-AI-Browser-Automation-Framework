@@ -11,6 +11,7 @@ import { useExecutionEvents } from '@/hooks/useExecutionEvents';
 import { WorkflowTimeline } from '@/components/booking/WorkflowTimeline';
 import { ResultCard } from '@/components/booking/ResultCard';
 import { ErrorCard } from '@/components/booking/ErrorCard';
+import { QRPaymentModal } from '@/components/booking/QRPaymentModal';
 
 export const Booking: React.FC = () => {
   const { submitBooking, reset, isSubmitting, status, result, errors, requestId } = useBooking();
@@ -57,19 +58,54 @@ export const Booking: React.FC = () => {
     });
   };
 
-  const isWorking = isSubmitting || status === STATUS.QUEUED || status === STATUS.RUNNING;
-  const showForm = status === null;
+  // Enforce state precedence: if any workflow.failed event exists, force FAILED status immediately
+  let derivedStatus = status;
+  if (events.some(e => e.event_type === 'WORKFLOW_FAILED' || e.step.includes('workflow.failed'))) {
+    derivedStatus = STATUS.FAILED;
+  }
+
+  const isWorking = isSubmitting || derivedStatus === STATUS.QUEUED || derivedStatus === STATUS.RUNNING;
+  const showForm = derivedStatus === null;
+
+  // Derive QR props from events
+  const qrEvent = events.find(e => e.event_type === 'PAYMENT_QR_READY');
+  const qrImage = qrEvent?.payload?.qr_image || null;
+  const amount = qrEvent?.payload?.amount || null;
+  const expiresIn = qrEvent?.payload?.expires_in || null;
+  const isQROpen = !!qrEvent;
+
+  // Determine payment status from events
+  let paymentStatus: 'pending' | 'success' | 'failed' | 'timeout' | 'cancelled' | null = null;
+  if (isQROpen) {
+    const paymentEvents = events.filter(e => e.payload && e.payload.payment_status);
+    if (paymentEvents.length > 0) {
+      const lastPaymentStatus = paymentEvents[paymentEvents.length - 1].payload.payment_status;
+      if (lastPaymentStatus === 'SUCCESS') paymentStatus = 'success';
+      else if (lastPaymentStatus === 'FAILED') paymentStatus = 'failed';
+      else if (lastPaymentStatus === 'TIMEOUT') paymentStatus = 'timeout';
+      else if (lastPaymentStatus === 'CANCELLED') paymentStatus = 'cancelled';
+      else if (lastPaymentStatus === 'PENDING') paymentStatus = 'pending';
+    }
+  }
 
   return (
     <PageContainer title="BookMyShow Integration">
       
+      <QRPaymentModal 
+        isOpen={isQROpen}
+        qrImage={qrImage}
+        amount={amount}
+        expiresIn={expiresIn}
+        paymentStatus={paymentStatus}
+      />
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-lg)' }}>
         
         {/* Header with Status */}
-        {status && (
+        {derivedStatus && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 'var(--spacing-sm)' }}>
             <span style={{ fontWeight: 'bold' }}>Current Status:</span>
-            <StatusBadge status={status} />
+            <StatusBadge status={derivedStatus} />
           </div>
         )}
 
@@ -153,19 +189,19 @@ export const Booking: React.FC = () => {
               <Loader size="lg" text="Agent is executing booking workflow in browser..." />
               
               <div style={{ width: '100%', maxWidth: '400px', marginTop: 'var(--spacing-xl)' }}>
-                <WorkflowTimeline status={status} events={events} isSubscribed={isSubscribed} error={eventError} />
+                <WorkflowTimeline status={derivedStatus} events={events} isSubscribed={isSubscribed} error={eventError} />
               </div>
             </div>
           </Card>
         )}
 
         {/* Success Output */}
-        {status === STATUS.COMPLETED && result && (
+        {derivedStatus === STATUS.COMPLETED && result && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-lg)' }}>
             <ResultCard result={result} />
             
             <Card title="Workflow Review">
-              <WorkflowTimeline status={status} events={events} isSubscribed={isSubscribed} error={eventError} />
+              <WorkflowTimeline status={derivedStatus} events={events} isSubscribed={isSubscribed} error={eventError} />
               <div style={{ marginTop: 'var(--spacing-lg)', borderTop: '1px solid var(--color-border)', paddingTop: 'var(--spacing-md)' }}>
                 <Button variant="outline" onClick={reset}>Make Another Booking</Button>
               </div>
@@ -174,11 +210,11 @@ export const Booking: React.FC = () => {
         )}
 
         {/* Failure Output */}
-        {status === STATUS.FAILED && (
+        {derivedStatus === STATUS.FAILED && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-lg)' }}>
             <ErrorCard errors={errors} onRetry={reset} />
             <Card>
-              <WorkflowTimeline status={status} events={events} isSubscribed={isSubscribed} error={eventError} />
+              <WorkflowTimeline status={derivedStatus} events={events} isSubscribed={isSubscribed} error={eventError} />
             </Card>
           </div>
         )}

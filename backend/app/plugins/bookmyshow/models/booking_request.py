@@ -38,3 +38,7 @@ class BookingRequest:
     seat_preference: str | None = None
 
     ticket_count: int = 1
+    
+    email: str | None = None
+    
+    phone: str | None = None

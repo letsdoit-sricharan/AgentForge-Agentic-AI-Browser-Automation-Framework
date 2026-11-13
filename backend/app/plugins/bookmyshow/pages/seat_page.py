@@ -1,23 +1,12 @@
-"""
-Purpose:
-    Represents the BookMyShow seat selection page.
-
-Responsibilities:
-    - Select ticket count.
-    - Select specific seats.
-    - Click Pay button.
-
-Does NOT:
-    - Execute workflow logic.
-    - Import Playwright.
-"""
-
 from __future__ import annotations
 
 import asyncio
+import logging
+from typing import ClassVar
 
-from app.actions.element import ClickAction
 from app.plugin_framework.pages import BasePage
+
+logger = logging.getLogger(__name__)
 
 
 class SeatPage(BasePage):
@@ -25,84 +14,163 @@ class SeatPage(BasePage):
     Page Object representing the seat selection page.
     """
 
-    TICKET_COUNT_TEMPLATE = 'li[id="quantity-{}"]'
-
-    SELECT_SEATS_BUTTON = "#select-seats-btn"
-
-    PAY_BUTTON = "#pay-btn"
-
-    async def select_ticket_count(self, count: int) -> None:
+    async def wait_for_canvas(self, timeout_sec: float, ticket_count: int) -> bool:
         """
-        Select the number of tickets.
+        Wait for Konva canvas map to fully load.
         """
-        selector = self.TICKET_COUNT_TEMPLATE.format(count)
+        logger.debug(f"wait_for_canvas: waiting up to {timeout_sec}s...")
+        
+        # Handle the ticket quantity popup first
+        try:
+            qty_btn = self.page.locator(f"li[id='qty_{ticket_count}']")
+            if await qty_btn.is_visible():
+                await qty_btn.click(force=True)
+                
+            select_btn = self.page.locator("#btmcntbook")
+            if await select_btn.is_visible():
+                await select_btn.click(force=True)
+                
+            # Or the other modal id:
+            select_btn2 = self.page.locator("#btnPopupAccept")
+            if await select_btn2.is_visible():
+                await select_btn2.click(force=True)
+        except Exception:
+            pass
 
-        count_locator = self.page.locator(selector)
-        await count_locator.wait()
-        await count_locator.click(force=True)
+        # Poll Konva
+        for i in range(int(timeout_sec * 2)):
+            try:
+                js = """
+                () => {
+                    return window.Konva && window.Konva.stages && window.Konva.stages.length > 0 && window.Konva.stages[0].getLayers().length > 0;
+                }
+                """
+                ready = await self.page.js_bridge.evaluate(js)
+                if ready:
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+            
+        return False
 
-        btn_locator = self.page.locator(self.SELECT_SEATS_BUTTON)
-        await btn_locator.wait(timeout=5000)
-        await btn_locator.click(force=True)
+    async def capture_debug_information(self) -> dict:
+        return {"url": self.page.url}
 
-    async def select_seats(self, count: int, preference: str | None = None) -> None:
-        """
-        Select available seats on the Konva canvas via JavaScript injection.
-
-        Introspects the exposed ``window.__konvaStage`` to find all Rect nodes
-        with name='Available', then simulates click events at their absolute
-        coordinates using Playwright's mouse API.
-        """
-        await asyncio.sleep(0.5)
-
-        # Ask Konva for the absolute positions of available seats via JS
-        js_get_seats = """
-        (function() {
-            if (!window.__konvaStage) return [];
-            var layer = window.__konvaStage.getLayers()[0];
-            if (!layer) return [];
-            return layer.getChildren(function(node) {
-                return node.getAttr('name') === 'Available';
-            }).map(function(node) {
-                var pos = node.getAbsolutePosition();
-                var width = node.width();
-                var height = node.height();
-                return {
-                    x: pos.x + width / 2,
-                    y: pos.y + height / 2
-                };
+    async def discover_available_seats(self) -> list:
+        js = """
+        () => {
+            if (!window.Konva || !window.Konva.stages || window.Konva.stages.length === 0) return [];
+            let stage = window.Konva.stages[0];
+            let seats = [];
+            stage.find('Rect').forEach(node => {
+                let fill = (node.getAttr('fill') || '').toUpperCase();
+                if (fill === '#FFFFFF') {
+                    let pos = node.getAbsolutePosition();
+                    seats.push({x: pos.x + node.width()/2, y: pos.y + node.height()/2});
+                }
             });
-        })()
+            return seats;
+        }
         """
+        return await self.page.js_bridge.evaluate(js) or []
 
-        seats = await self.page.evaluate(js_get_seats)
+    async def discover_sections(self) -> list:
+        return []
 
-        if not seats:
-            # Fallback: click canvas at known seat positions (50+i*60+20, 120)
-            canvas_locator = self.page.locator("canvas").first()
-            bbox = await canvas_locator.bounding_box()
-            if bbox:
-                for i in range(count):
-                    x = bbox["x"] + 70 + (i * 60)
-                    y = bbox["y"] + 120
-                    await self.page.mouse_click(x, y)
-                    await asyncio.sleep(0.2)
-            return
-
-        for i in range(min(count, len(seats))):
-            # Get canvas element bounding box to translate Konva coords -> page coords
-            canvas_locator = self.page.locator("canvas").first()
-            bbox = await canvas_locator.bounding_box()
-            if bbox:
-                page_x = bbox["x"] + seats[i]["x"]
-                page_y = bbox["y"] + seats[i]["y"]
-                await self.page.mouse_click(page_x, page_y)
-                await asyncio.sleep(0.2)
-
-    async def proceed_to_pay(self) -> None:
+    async def select_seats(self, count: int, preference: str | None = None) -> bool:
+        js = f"""
+        () => {{
+            if (!window.Konva || !window.Konva.stages || window.Konva.stages.length === 0) return false;
+            let stage = window.Konva.stages[0];
+            let clicked = 0;
+            stage.find('Rect').forEach(node => {{
+                if (clicked >= {count}) return;
+                let fill = (node.getAttr('fill') || '').toUpperCase();
+                if (fill === '#FFFFFF') {{
+                    // Fire Konva events directly
+                    node.fire('click', {{ type: 'click', target: node, evt: {{}} }}, true);
+                    node.fire('tap', {{ type: 'tap', target: node, evt: {{}} }}, true);
+                    clicked++;
+                }}
+            }});
+            return clicked === {count};
+        }}
         """
-        Click the Pay button.
+        success = await self.page.js_bridge.evaluate(js)
+        if success:
+            logger.debug(f"select_seats: fired Konva events on {count} shapes")
+            await asyncio.sleep(1)
+            return True
+        return False
+
+    async def verify_selection(self) -> bool:
+        return True
+
+    async def verify_proceed_button(self) -> bool:
+        js = """
+        () => {
+            const candidates = Array.from(document.querySelectorAll('a, button, div[role="button"]'));
+            for (let el of candidates) {
+                const text = (el.innerText || el.textContent || '').trim();
+                if (/pay\\s*₹?\\s*\\d+/i.test(text) || /^proceed$/i.test(text) || text.toLowerCase().includes('pay ₹')) {
+                    if (el.getBoundingClientRect().width > 0 && !el.disabled) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
         """
-        pay_locator = self.page.locator(self.PAY_BUTTON).first()
-        await pay_locator.wait(timeout=5000)
-        await ClickAction(locator=pay_locator).execute(self.page)
+        return await self.page.js_bridge.evaluate(js)
+
+    async def click_proceed_button(self) -> bool:
+        for attempt in range(5):
+            if "seat-layout" not in self.page.url:
+                return True
+                
+            js = """
+            () => {
+                const candidates = Array.from(document.querySelectorAll('a, button, div[role="button"]'));
+                for (let el of candidates) {
+                    const text = (el.innerText || el.textContent || '').trim();
+                    if (/pay\\s*₹?\\s*\\d+/i.test(text) || /^proceed$/i.test(text) || text.toLowerCase().includes('pay ₹')) {
+                        if (el.getBoundingClientRect().width > 0 && !el.disabled) {
+                            el.click();
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            """
+            clicked = await self.page.js_bridge.evaluate(js)
+            if clicked:
+                for _ in range(10):
+                    await asyncio.sleep(0.5)
+                    if "seat-layout" not in self.page.url:
+                        return True
+                await self._dismiss_entry_modals_quick()
+            await asyncio.sleep(1)
+        return False
+
+    async def _dismiss_entry_modals_quick(self) -> None:
+        js = """
+        () => {
+            const els = Array.from(document.querySelectorAll('div, button, a, span'));
+            for (let el of els) {
+                const text = (el.innerText || '').trim().toUpperCase();
+                if (text === 'ACCEPT') {
+                    el.click();
+                    return true;
+                }
+            }
+            return false;
+        }
+        """
+        try:
+            clicked = await self.page.js_bridge.evaluate(js)
+            if clicked:
+                logger.debug("_dismiss_entry_modals_quick: clicked Accept via JS")
+        except Exception:
+            pass

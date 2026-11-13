@@ -40,6 +40,7 @@ from .locator import (
     FindAction,
     WaitForElementAction,
     WaitUntilHiddenAction,
+    WaitClickableAction,
     validate_selector,
 )
 
@@ -93,6 +94,7 @@ __all__ = [
     "FindAction",
     "WaitForElementAction",
     "WaitUntilHiddenAction",
+    "WaitClickableAction",
     "validate_selector",
 
     # Keyboard

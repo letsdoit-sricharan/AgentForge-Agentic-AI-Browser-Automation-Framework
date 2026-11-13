@@ -123,12 +123,15 @@ class PlaywrightPage(Page):
             Path to the saved screenshot.
         """
         try:
-            await self._page.screenshot(
-                path=str(options.path),
-                full_page=options.full_page,
-                type=options.image_type.value,
-                quality=options.quality,
-            )
+            kwargs = {
+                "path": str(options.path),
+                "full_page": options.full_page,
+                "type": options.image_type.value,
+            }
+            if options.quality is not None:
+                kwargs["quality"] = options.quality
+
+            await self._page.screenshot(**kwargs)
 
             return options.path
 

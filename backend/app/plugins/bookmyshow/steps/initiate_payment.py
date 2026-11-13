@@ -1,26 +1,36 @@
 """
 Purpose:
-    Workflow step that initiates payment on BookMyShow.
+    Workflow step that handles the live payment handoff on BookMyShow.
 
 Responsibilities:
-    - Click the Pay button to proceed to the payment page.
+    - Handle post-seat-selection popups (e.g. F&B add-ons).
+    - Capture 15_proceed_clicked.png after proceeding from seat map.
+    - Wait for payment/checkout page load.
+    - Capture 16_payment_page.png when payment interface is active.
+    - Extract order/booking summary & detect payment methods (including UPI).
+    - Capture 17_booking_summary.png.
+    - Stop cleanly before entering payment credentials or completing payment.
 
 Does NOT:
-    - Process payment (that is the payment gateway's responsibility).
-    - Import Playwright.
-    - Contain page selectors.
+    - Execute real payment transactions or click final Pay buttons.
+    - Import Playwright directly.
 """
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+
+from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
+from app.plugins.bookmyshow.pages.payment_page import PaymentPage
 from app.plugins.bookmyshow.pages.seat_page import SeatPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 
 
 class InitiatePaymentStep(BaseBookMyShowStep):
     """
-    Workflow step: initiate the payment process by clicking Pay.
+    Workflow step: initiate live payment handoff and stop on the payment interface.
     """
 
     @property
@@ -29,11 +39,55 @@ class InitiatePaymentStep(BaseBookMyShowStep):
 
     @property
     def success_message(self) -> str:
-        return "Payment initiated successfully."
+        return "Payment page reached successfully. Handed off to user."
 
     async def perform(
         self,
         context: WorkflowContext,
     ) -> None:
-        page = SeatPage(context)
-        await page.proceed_to_pay()
+        seat_page = SeatPage(context)
+        payment_page = PaymentPage(context)
+
+        # 1. Trigger proceed on seat page if not already clicked
+        try:
+            await seat_page.click_proceed()
+        except Exception:
+            pass
+
+        # Dismiss F&B or add-on popups if present
+        await payment_page.dismiss_add_ons()
+
+        try:
+            await context.page.screenshot(ScreenshotOptions(path=Path("15_proceed_clicked.png")))
+        except Exception:
+            pass
+
+        # Demonstration pause: proceed clicked
+        await asyncio.sleep(2.5)
+
+        # 2. Wait for payment/checkout page interface
+        payment_ready = await payment_page.wait_for_payment_page(timeout_sec=15)
+        
+        try:
+            await context.page.screenshot(ScreenshotOptions(path=Path("16_payment_page.png")))
+        except Exception:
+            pass
+
+        # Demonstration pause: payment page loaded
+        await asyncio.sleep(2.5)
+
+        # 3. Extract booking summary & detect payment options
+        summary = await payment_page.extract_booking_summary()
+        methods = await payment_page.detect_payment_methods()
+
+        # Store extracted summary in workflow context for downstream report generation
+        context.input_data["payment_summary"] = summary
+        context.input_data["payment_methods"] = methods
+
+        try:
+            await context.page.screenshot(ScreenshotOptions(path=Path("17_booking_summary.png")))
+        except Exception:
+            pass
+
+        # Demonstration pause: booking summary verified
+        await asyncio.sleep(2.5)

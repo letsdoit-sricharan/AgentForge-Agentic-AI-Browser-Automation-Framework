@@ -121,7 +121,7 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
 
     try:
         options = BrowserOptions(
-            headless=True,
+            headless=False,
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -286,6 +286,7 @@ async def get_booking_events(request_id: str) -> list[dict[str, Any]]:
             "timestamp": e.timestamp.isoformat(),
             "message": e.payload.get("message"),
             "event_type": e.event_type,
+            "payload": e.payload,
         })
     return out
 
@@ -320,6 +321,7 @@ async def get_booking_stream(request_id: str):
                         "timestamp": e.timestamp.isoformat(),
                         "message": e.payload.get("message"),
                         "event_type": e.event_type,
+                        "payload": e.payload,
                     })
                     yield f"event: workflow\ndata: {data}\n\n"
                     

@@ -158,3 +158,15 @@ class Locator(ABC):
         Returns a dictionary with x, y, width, height, or None if not visible.
         """
         raise NotImplementedError
+
+    @abstractmethod
+    async def evaluate(self, script: str, arg: object | None = None) -> object:
+        """
+        Execute JavaScript in the context of the element.
+        The DOM element is passed as the first argument to the script.
+
+        Args:
+            script: JavaScript source code (e.g. `(el) => el.tagName`).
+            arg: Optional argument passed to the script.
+        """
+        raise NotImplementedError

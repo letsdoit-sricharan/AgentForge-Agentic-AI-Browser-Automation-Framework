@@ -257,11 +257,25 @@ class PlaywrightLocator(Locator):
         """
         try:
             return await self._locator.bounding_box()
+
         except PlaywrightTimeoutError as exc:
             raise BrowserTimeoutError(
-                "Timed out while getting bounding box."
+                "Timed out while retrieving element bounding box."
             ) from exc
+
         except Exception as exc:
             raise LocatorError(
-                f"Failed to get bounding box: {exc}"
+                f"Failed to retrieve element bounding box: {exc}"
+            ) from exc
+
+    async def evaluate(self, script: str, arg: object | None = None) -> object:
+        """
+        Execute JavaScript in the context of the element.
+        """
+        try:
+            return await self._locator.evaluate(script, arg)
+
+        except Exception as exc:
+            raise LocatorError(
+                f"Failed to evaluate on locator: {exc}"
             ) from exc

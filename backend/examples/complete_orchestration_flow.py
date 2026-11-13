@@ -34,21 +34,19 @@ async def complete_orchestration_example():
     # ========================================================================
     print("\n[1/7] Setting up Browser Engine...")
     
-    from app.browser_engine.factory import BrowserFactory
-    from app.browser_engine.managers import BrowserManager
-    
-    # Create browser through factory (abstraction pattern)
-    browser_factory = BrowserFactory()
-    browser = await browser_factory.create_browser(browser_type="chromium")
-    
-    # Create browser manager
-    browser_manager = BrowserManager(browser)
+    from app.browser_engine.factory.browser_factory import BrowserFactory
+    from app.browser_engine.managers.browser_manager import BrowserManager
+    from app.browser_engine.models.browser_options import BrowserOptions
+    options = BrowserOptions(headless=False)
+    browser_manager = BrowserManager(options)
+    await browser_manager.start()
+    browser = browser_manager.browser
     
     # Create session
     session = await browser_manager.create_session()
     
     # Create page
-    page = await session.create_page()
+    page = await session.new_page()
     
     print("   ✅ Browser Engine ready")
     print(f"      Browser: {type(browser).__name__}")

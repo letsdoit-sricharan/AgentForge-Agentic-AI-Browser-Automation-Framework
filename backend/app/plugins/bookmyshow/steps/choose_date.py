@@ -5,6 +5,7 @@ Purpose:
 Responsibilities:
     - Click the Book Tickets button on the movie detail page.
     - Select the requested show date from the date filters.
+    - Take screenshots at each sub-step.
 
 Does NOT:
     - Import Playwright.
@@ -13,11 +14,17 @@ Does NOT:
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
+from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.pages.movie_page import MoviePage
 from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+
+logger = logging.getLogger(__name__)
 
 
 class ChooseDateStep(BaseBookMyShowStep):
@@ -31,19 +38,34 @@ class ChooseDateStep(BaseBookMyShowStep):
 
     @property
     def success_message(self) -> str:
-        return "Show date selected successfully."
+        return "Book Tickets clicked and show date selected successfully."
 
-    async def perform(
-        self,
-        context: WorkflowContext,
-    ) -> None:
+    async def perform(self, context: WorkflowContext) -> None:
         request: BookingRequest = context.input_data["booking_request"]
 
-        # Navigate from movie detail page → theatre/date listing
+        # Step A: Click Book Tickets on the movie detail page
+        logger.info("  [choose_date] clicking Book Tickets...")
         movie_page = MoviePage(context)
         await movie_page.click_book_tickets()
 
-        # Select the requested date
+        try:
+            await context.page.screenshot(
+                ScreenshotOptions(path=Path("step_choose_date_after_book_tickets.png"))
+            )
+        except Exception:
+            pass
+
+        # Step B: Select the requested date
+        show_date_str = str(request.show_date)
+        logger.info("  [choose_date] selecting date: %s", show_date_str)
         theatre_page = TheatrePage(context)
-        await theatre_page.select_date(str(request.show_date))
-
+        await theatre_page.select_date(show_date_str)
+
+        try:
+            await context.page.screenshot(
+                ScreenshotOptions(path=Path("step_choose_date_after_date.png"))
+            )
+        except Exception:
+            pass
+
+        logger.info("  [choose_date] date selected: %s", show_date_str)

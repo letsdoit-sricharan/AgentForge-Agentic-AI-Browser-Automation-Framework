@@ -2,10 +2,10 @@
 Well-known runtime memory variable names.
 """
 
-from enum import StrEnum
+from enum import Enum
 
 
-class RuntimeVariable(StrEnum):
+class RuntimeVariable(str, Enum):
     """
     Common runtime memory keys.
 

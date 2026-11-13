@@ -41,9 +41,14 @@ class SelectMovieStep(BaseBookMyShowStep):
 
         page = MoviePage(context)
 
+        # If already on the movie page from SearchMovieStep, verify and return
+        if await page.verify_movie_page(request.movie):
+            return
+
         await page.select_movie(request.movie)
 
-        if not await page.verify_movie_selected(request.movie):
+        if not await page.verify_movie_page(request.movie):
             raise RuntimeError(
                 f"Unable to navigate to movie page for '{request.movie}'."
             )
+

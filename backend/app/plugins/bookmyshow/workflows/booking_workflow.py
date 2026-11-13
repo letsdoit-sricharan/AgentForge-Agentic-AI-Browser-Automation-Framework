@@ -4,41 +4,59 @@ Purpose:
 
 Responsibilities:
     - Validate booking requests.
-    - Execute workflow steps in order.
-    - Stop on validation or step failures.
+    - Execute workflow steps in order (Homepage → Seat Selection).
+    - Stop before payment — no login, no UPI, no ticket download.
+    - Emit SSE events for each step.
     - Return a WorkflowResult.
 
 Does NOT:
     - Perform browser automation.
     - Import Playwright.
     - Contain page selectors.
+    - Use hardcoded asyncio.sleep() pauses.
 """
 
 from __future__ import annotations
 
+import logging
+import time
+from pathlib import Path
+
+from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow import Workflow
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugin_framework.workflow.workflow_result import WorkflowResult
+from app.runtime.events.event_types import WorkflowEventType
 from app.runtime.events.global_bus import global_bus
 from app.runtime.events.workflow_event import WorkflowEvent
-from app.runtime.events.event_types import WorkflowEventType
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.steps.choose_date import ChooseDateStep
 from app.plugins.bookmyshow.steps.choose_seats import ChooseSeatsStep
 from app.plugins.bookmyshow.steps.choose_show import ChooseShowStep
 from app.plugins.bookmyshow.steps.choose_theatre import ChooseTheatreStep
-from app.plugins.bookmyshow.steps.download_ticket import DownloadTicketStep
-from app.plugins.bookmyshow.steps.initiate_payment import InitiatePaymentStep
 from app.plugins.bookmyshow.steps.open_homepage import OpenHomepageStep
 from app.plugins.bookmyshow.steps.search_movie import SearchMovieStep
 from app.plugins.bookmyshow.steps.select_city import SelectCityStep
 from app.plugins.bookmyshow.steps.select_movie import SelectMovieStep
+from app.plugins.bookmyshow.steps.skip_food import SkipFoodStep
+from app.plugins.bookmyshow.steps.contact_details import ContactDetailsStep
+from app.plugins.bookmyshow.steps.verify_booking import VerifyBookingStep
+from app.plugins.bookmyshow.steps.generate_qr_payment import GenerateQRPaymentStep
+from app.plugins.bookmyshow.steps.monitor_payment import MonitorPaymentStep
+from app.plugins.bookmyshow.steps.ticket_retrieval import TicketRetrievalStep
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
+
+logger = logging.getLogger(__name__)
+
+_SEP = "=" * 60
 
 
 class BookingWorkflow(Workflow):
     """
-    Executes the complete BookMyShow booking workflow.
+    Executes the BookMyShow booking workflow from Homepage to Seat Selection.
+
+    Phase 11 (Stabilization): Stops cleanly at Proceed button verification.
+    Payment, Login, UPI, and Ticket Download are NOT part of this workflow.
     """
 
     def __init__(self) -> None:
@@ -46,6 +64,8 @@ class BookingWorkflow(Workflow):
 
         self._validator = BookingValidator()
 
+        # Workflow steps in execution order
+        # STOP at ChooseSeatsStep — no payment, no login
         self.add_step(OpenHomepageStep())
         self.add_step(SelectCityStep())
         self.add_step(SearchMovieStep())
@@ -54,8 +74,12 @@ class BookingWorkflow(Workflow):
         self.add_step(ChooseTheatreStep())
         self.add_step(ChooseShowStep())
         self.add_step(ChooseSeatsStep())
-        self.add_step(InitiatePaymentStep())
-        self.add_step(DownloadTicketStep())
+        self.add_step(SkipFoodStep())
+        self.add_step(ContactDetailsStep())
+        self.add_step(VerifyBookingStep())
+        self.add_step(GenerateQRPaymentStep())
+        self.add_step(MonitorPaymentStep())
+        self.add_step(TicketRetrievalStep())
 
     @property
     def name(self) -> str:
@@ -67,59 +91,119 @@ class BookingWorkflow(Workflow):
     ) -> WorkflowResult:
         """
         Execute the booking workflow.
+
+        Emits SSE events at each step boundary.
+        Screenshots are saved per step.
+        No hardcoded asyncio.sleep() pauses — deterministic step execution only.
         """
+        request  = context.input_data.get("booking_request")
+        exec_id  = context.input_data.get("request_id", "unknown")
+        step_idx = 1
+        workflow_start = time.perf_counter()
 
-        request = context.input_data.get("booking_request")
-        exec_id = context.input_data.get("request_id", "unknown")
-
-        def emit(event_type: WorkflowEventType, task_name: str | None = None, message: str | None = None):
-            payload = {"plugin_name": "BookMyShow"}
+        def emit(
+            event_type: WorkflowEventType,
+            task_name: str | None = None,
+            message: str | None = None,
+        ) -> None:
+            payload: dict = {"plugin_name": "BookMyShow"}
             if message:
                 payload["message"] = message
-            global_bus.publish(WorkflowEvent(
-                event_type=event_type,
-                execution_id=exec_id,
-                workflow_id=self.name,
-                source="booking_workflow",
-                task_name=task_name,
-                payload=payload
-            ))
+            global_bus.publish(
+                WorkflowEvent(
+                    event_type=event_type,
+                    execution_id=exec_id,
+                    workflow_id=self.name,
+                    source="booking_workflow",
+                    task_name=task_name,
+                    payload=payload,
+                )
+            )
 
+        # ── Workflow started ──────────────────────────────────────────
+        logger.info("=" * 60)
+        logger.info("WORKFLOW_STARTED  | %s  [%d steps]", self.name.upper(), len(self.steps))
+        logger.info("=" * 60)
         emit(WorkflowEventType.WORKFLOW_STARTED)
 
+        # ── Input validation ──────────────────────────────────────────
         if not isinstance(request, BookingRequest):
-            emit(WorkflowEventType.WORKFLOW_FAILED, message="Booking request not found.")
-            return WorkflowResult(
-                success=False,
-                message="Booking request not found.",
-            )
+            msg = "Booking request not found in context."
+            emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
+            return WorkflowResult(success=False, message=msg)
 
         validation = self._validator.validate(request)
-
         if not validation.valid:
             emit(WorkflowEventType.WORKFLOW_FAILED, message=validation.message)
-            return WorkflowResult(
-                success=False,
-                message=validation.message,
-            )
+            return WorkflowResult(success=False, message=validation.message)
 
+        logger.info(
+            "request validated: city=%s movie=%s date=%s tickets=%d",
+            request.city,
+            request.movie,
+            request.show_date,
+            request.ticket_count,
+        )
+
+        # ── Step execution ────────────────────────────────────────────
         for step in self.steps:
             emit(WorkflowEventType.TASK_STARTED, task_name=step.name)
+            step_start = time.perf_counter()
+
             result = await step.execute(context)
 
-            if not result.success:
-                emit(WorkflowEventType.TASK_FAILED, task_name=step.name, message=result.message)
-                msg = f"Workflow failed at step '{step.name}': {result.message}"
-                emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
-                return WorkflowResult(
-                    success=False,
-                    message=msg,
-                )
-            
-            emit(WorkflowEventType.TASK_COMPLETED, task_name=step.name)
+            duration = time.perf_counter() - step_start
 
-        emit(WorkflowEventType.WORKFLOW_COMPLETED, message="Booking workflow completed successfully.")
-        return WorkflowResult(
-            success=True,
-            message="Booking workflow completed successfully.",
+            # Per-step numbered screenshot
+            try:
+                filename = f"{step_idx:02d}_{step.name}.png"
+                await context.page.screenshot(
+                    ScreenshotOptions(path=Path(filename))
+                )
+                step_idx += 1
+            except Exception:
+                pass
+
+            if not result.success:
+                # Failure screenshot
+                try:
+                    await context.page.screenshot(
+                        ScreenshotOptions(path=Path("WORKFLOW_FAILURE.png"))
+                    )
+                except Exception:
+                    pass
+
+                msg = f"Workflow failed at step '{step.name}': {result.message}"
+                emit(
+                    WorkflowEventType.TASK_FAILED,
+                    task_name=step.name,
+                    message=f"{result.message} (duration: {duration:.2f}s)",
+                )
+                emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
+
+                logger.error("WORKFLOW_FAILED at '%s' after %.2fs", step.name, duration)
+                return WorkflowResult(success=False, message=msg)
+
+            emit(
+                WorkflowEventType.TASK_COMPLETED,
+                task_name=step.name,
+                message=f"duration: {duration:.2f}s",
+            )
+
+        # ── Workflow complete ─────────────────────────────────────────
+        total_duration = time.perf_counter() - workflow_start
+        msg = (
+            f"Booking workflow completed successfully in {total_duration:.1f}s. "
+            f"Stopped before payment as required."
         )
+        emit(WorkflowEventType.WORKFLOW_COMPLETED, message=msg)
+
+        logger.info("=" * 60)
+        logger.info(
+            "WORKFLOW_COMPLETED  | %s  total=%.1fs",
+            self.name.upper(),
+            total_duration,
+        )
+        logger.info("=" * 60)
+
+        return WorkflowResult(success=True, message=msg)

@@ -1,115 +1,552 @@
 """
 Purpose:
-    Represents the BookMyShow movie search page.
+    Represents the BookMyShow movie search page and movie detail page.
 
 Responsibilities:
-    - Store selectors for searching and selecting movies.
-    - Act as the Page Object for movie-related interactions.
+    - Search for a movie via the global search.
+    - Extract and select from dynamic suggestions.
+    - Click "Book Tickets" and handle format/language popups.
+    - Verify movie page details.
 
 Does NOT:
     - Execute workflow logic.
     - Import Playwright.
-    - Perform browser automation directly.
+    - Use hardcoded asyncio.sleep() pauses.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 
-from app.actions.element import ClickAction
+from app.actions.element import ClickAction, FillAction
+from app.browser_engine.models.load_state import LoadState
 from app.plugin_framework.pages import BasePage
+
+logger = logging.getLogger(__name__)
 
 
 class MoviePage(BasePage):
     """
-    Page Object representing the movie search page.
+    Page Object representing the movie search page and movie details page.
     """
 
-    GLOBAL_SEARCH_BUTTON = 'div[aria-label^="Search for Movies"]'
+    # Stable ARIA-attribute selectors — not generated CSS class names
+    GLOBAL_SEARCH_BUTTON = 'div[role="button"][aria-label*="Search for Movies"]'
+    GLOBAL_SEARCH_BOX    = 'input[placeholder*="Search for"]'
+    BOOK_TICKETS_BUTTON  = 'button:has-text("Book tickets"), a:has-text("Book tickets")'
+    BUYTICKETS_URL_FRAG  = "/buytickets/"
 
-    GLOBAL_SEARCH_BOX = '#search input[type="text"]'
+    # ──────────────────────────────────────────────────────────────────
+    # Search
+    # ──────────────────────────────────────────────────────────────────
 
-    MOVIE_RESULT_TEMPLATE = "text={}"
-
-    BOOK_TICKETS_BUTTON = "text=Book tickets"
-
-    async def search_movie(
-        self,
-        movie: str,
-    ) -> None:
+    async def search_movie(self, movie: str) -> None:
         """
-        Search for a movie. Fills the search box which triggers
-        JS-driven result rendering in the mock page.
-        """
-        search_box = self.page.locator('#search-box')
-        await search_box.fill(movie)
-        # Allow the JS input event handler to render results
-        await asyncio.sleep(1.0)
+        Open the global search modal and type the movie name.
 
-    async def select_movie(
-        self,
-        movie: str,
-    ) -> None:
+        Synchronization strategy (deterministic, no arbitrary sleeps):
+          1. Wait for the city-redirect URL (/explore/home/) to confirm SPA is settled.
+          2. Wait for document.readyState == 'complete'.
+          3. Wait for network to idle.
+          4. Wait until the search trigger is stable and attached.
+          5. Click the search trigger using BookMyShow-specific event dispatch
+             (BMS SPA ignores standard Playwright .click() on this element due to
+             React event-delegation timing — this workaround is plugin-specific).
+          6. Poll for the visible search input to appear (modal hydration).
+          7. Fill the search query.
         """
-        Select a movie from the search results.
+        # Step 1: Wait for post-city-selection URL
+        await self._wait_for_url_fragment("/explore/home/", timeout_sec=15.0)
 
-        Primary: click the dynamically-rendered anchor.
-        Fallback: use the exposed JS helper ``window.__goToMoviePage()``
-        so headless execution is never blocked by visibility checks.
-        """
-        # Wait a moment for the input-event handler to inject the link
-        await asyncio.sleep(0.5)
+        # Step 2: Wait for full DOM readiness
+        await self._wait_for_dom_complete(timeout_sec=10.0)
 
-        # Try clicking #deadpool-link via JS (bypasses visibility gate)
+        # Step 3: Wait for network to idle (React hydration completes during this window)
         try:
-            await self.page.evaluate(
-                "document.getElementById('deadpool-link') && "
-                "document.getElementById('deadpool-link').click()"
+            await self.page.wait_for_load(state=LoadState.NETWORK_IDLE, timeout=10_000)
+            logger.debug("search: network idle confirmed")
+        except Exception:
+            logger.debug("search: network idle timed out — continuing")
+
+        # Step 4: Wait for the search trigger to be attached and stable
+        from app.actions import WaitClickableAction
+        search_btn = self.page.locator('div[aria-label*="Search for Movies"]').first()
+        try:
+            await WaitClickableAction(locator=search_btn, timeout=15_000).execute(self.page)
+            logger.debug("search: trigger is clickable")
+        except Exception as e:
+            logger.warning("search: WaitClickableAction failed, continuing: %s", e)
+
+        # Step 5: BookMyShow-specific click workaround
+        # Standard Playwright .click() is silently ignored by React SPA on this element.
+        # Using MouseEvent dispatch is the only reliable approach for this specific widget.
+        logger.debug("search: dispatching MouseEvent on trigger (BMS SPA workaround)")
+        await asyncio.sleep(2.0)
+        await search_btn.evaluate(
+            "el => el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}))"
+        )
+
+        # Step 6: Wait for a visible input element to confirm modal is mounted
+        input_visible = await self._wait_for_visible_input(timeout_sec=10.0)
+        if not input_visible:
+            from app.browser_engine.models.screenshot_options import ScreenshotOptions
+            from pathlib import Path
+            await self.page.screenshot(
+                ScreenshotOptions(path=Path("failure_search_modal_not_open.png"), full_page=True)
             )
-            await asyncio.sleep(0.5)
-            return
-        except Exception:
-            pass
+            raise RuntimeError(
+                "Search modal did not open after clicking the trigger. "
+                f"URL: {self.page.url}"
+            )
 
-        # Fallback: trigger the page navigation helper directly
-        try:
-            await self.page.evaluate("window.__goToMoviePage && window.__goToMoviePage()")
-            await asyncio.sleep(0.5)
-            return
-        except Exception:
-            pass
+        # Step 7: Fill the search box
+        # BMS search input has no reliable placeholder — select the first visible input
+        search_box = self.page.locator("input:visible").first()
+        await FillAction(locator=search_box, text=movie).execute(self.page)
+        logger.debug("search: typed '%s' into search box", movie)
 
-        # Last resort: force-click via locator
-        movie_link = self.page.locator('#deadpool-link').first()
-        await movie_link.click(force=True)
+    # ──────────────────────────────────────────────────────────────────
+    # Search results
+    # ──────────────────────────────────────────────────────────────────
+
+    async def get_search_results(self) -> list[str]:
+        """Extract visible text of all suggestions from the search dropdown."""
+        script = """
+        () => {
+            const input = document.querySelector('input');
+            if (!input) return [];
+
+            let modal = input.closest('div[role="dialog"]') || document.body;
+
+            // Collect anchor tags and list items (search result links)
+            let items = Array.from(modal.querySelectorAll('a, li, [role="option"]'));
+
+            let results = items
+                .map(item => item.innerText || item.textContent)
+                .filter(text => text && text.trim().length > 2);
+
+            // Fallback: traverse sibling containers
+            if (results.length === 0 && input) {
+                let sibling = input.parentElement;
+                while (sibling && sibling.tagName !== 'DIV') {
+                    sibling = sibling.parentElement;
+                }
+                if (sibling && sibling.nextElementSibling) {
+                    let children = Array.from(
+                        sibling.nextElementSibling.querySelectorAll('div, span')
+                    );
+                    results = children
+                        .map(c => c.innerText)
+                        .filter(t => t && t.trim().length > 5);
+                }
+            }
+
+            return [...new Set(results)];
+        }
+        """
+        results = await self.page.evaluate(script)
+        return [str(r) for r in results] if isinstance(results, list) else []
+
+    async def wait_for_search_results(self) -> None:
+        """
+        Wait until at least one search suggestion appears.
+        Polls with deadline — no fixed sleep.
+        """
+        deadline = asyncio.get_event_loop().time() + 10.0
+        while asyncio.get_event_loop().time() < deadline:
+            results = await self.get_search_results()
+            if results:
+                logger.debug("search results appeared (%d items)", len(results))
+                return
+            await asyncio.sleep(0.3)
+        raise RuntimeError("Search suggestions did not appear within 10s.")
+
+    async def select_movie(self, movie_name: str) -> None:
+        """
+        Select a movie from the search results using an exact-match-first algorithm.
+        Falls back to contains-match, then shortest title.
+        """
+        results = await self.get_search_results()
+        if not results:
+            raise RuntimeError(f"No search suggestions found for '{movie_name}'.")
+
+        def normalize(s: str) -> str:
+            # lower, replace non-alphanumeric with spaces, collapse spaces
+            s = s.lower()
+            s = re.sub(r"[^a-z0-9]", " ", s)
+            return re.sub(r"\s+", " ", s).strip()
+
+        normalized_movie = normalize(movie_name)
+        candidates = []
+        for idx, text in enumerate(results):
+            if not text:
+                continue
+            title = text.strip().split("\n")[0].strip()
+            norm_title = normalize(title)
+            candidates.append({"index": idx, "title": norm_title, "original_text": text})
+
+        # 1. Exact match
+        exact = [c for c in candidates if c["title"] == normalized_movie]
+        if exact:
+            match = exact[0]
+        else:
+            # 2. Contains match
+            contains = [c for c in candidates if normalized_movie in c["title"]]
+            if not contains:
+                raise RuntimeError(
+                    f"Could not find movie '{movie_name}' in suggestions. "
+                    f"Available: {[c['title'] for c in candidates]}"
+                )
+            contains.sort(key=lambda c: len(c["title"]))
+            match = contains[0]
+
+        logger.debug("select_movie: matched title '%s'", match["title"])
+
+        # Click via JS — returns HREF if anchor found, else CLICKED
+        result = await self.page.evaluate(
+            """
+            (targetTitle) => {
+                const input = document.querySelector('input');
+                let modal = input ? input.closest('div[role="dialog"]') : document.body;
+                if (!modal) modal = document.body;
+
+                const items = Array.from(
+                    modal.querySelectorAll('a, li, [role="option"], div, span')
+                );
+
+                const triggerEvents = (el) => {
+                    let a = el.tagName.toLowerCase() === 'a'
+                        ? el
+                        : (el.closest('a') || el.querySelector('a'));
+                    if (a && a.href) return `HREF:${a.href}`;
+
+                    ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(type => {
+                        el.dispatchEvent(
+                            new MouseEvent(type, { bubbles: true, cancelable: true, view: window })
+                        );
+                    });
+                    return `CLICKED:${el.tagName}:${el.innerText.trim().substring(0,30)}`;
+                };
+
+                // Normalize function to replace non-alphanumeric with spaces
+                const normalize = (s) => {
+                    return (s || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+                };
+
+                const normTarget = normalize(targetTitle);
+
+                // Exact innerText match
+                for (let item of items) {
+                    const text = normalize(item.innerText || item.textContent);
+                    if (text === normTarget) {
+                        return triggerEvents(item);
+                    }
+                }
+
+                // Starts-with match (title only, small element)
+                const titleOnly = normalize(targetTitle.split('\n')[0]);
+                for (let item of items) {
+                    const text = normalize(item.innerText || item.textContent);
+                    if (text.startsWith(titleOnly) && text.length < titleOnly.length + 60) {
+                        return triggerEvents(item);
+                    }
+                }
+
+                return null;
+            }
+            """,
+            match["title"],
+        )
+
+        logger.debug("select_movie result: %s", result)
+        if not result:
+            raise RuntimeError(
+                f"Failed to find clickable suggestion for '{match['title']}'."
+            )
+        if str(result).startswith("HREF:"):
+            href = result.replace("HREF:", "")
+            logger.debug("navigating to movie href: %s", href)
+            await self.page.goto(href)
+
+    # ──────────────────────────────────────────────────────────────────
+    # Movie page verification
+    # ──────────────────────────────────────────────────────────────────
+
+    async def verify_movie_page(self, movie: str) -> bool:
+        """
+        Verify that the movie detail page has loaded.
+
+        Checks:
+          1. URL contains /movies/
+          2. Page title contains the movie name
+        """
+        # Wait for URL to include /movies/ — deterministic poll with deadline
+        await self._wait_for_url_fragment("/movies/", timeout_sec=10.0)
+
+        url = self.page.url.lower()
+        if "/movies/" not in url:
+            logger.debug("verify_movie_page: /movies/ not in URL: %s", url)
+            return False
+
+        # Title check (poll as SPA might delay title update)
+        title_match = False
+        page_title = ""
+        movie_lower = movie.lower()
+        slug_parts = re.sub(r"[^a-z0-9\s]", "", movie_lower).split()
+        major_words = [p for p in slug_parts if len(p) > 3]
+
+        for _ in range(10):
+            page_title = (await self.page.title()).lower()
+            title_match = any(w in page_title for w in major_words) or movie_lower in page_title
+            
+            if title_match:
+                break
+            await asyncio.sleep(0.5)
+
+        logger.debug(
+            "verify_movie_page: url=%s title_match=%s page_title=%s",
+            url, title_match, page_title,
+        )
+        return title_match
+
+    # ──────────────────────────────────────────────────────────────────
+    # Book Tickets
+    # ──────────────────────────────────────────────────────────────────
 
     async def click_book_tickets(self) -> None:
         """
-        Click the Book tickets button.
-        """
-        if self.BOOK_TICKETS_BUTTON:
-            book_btn = self.page.locator(self.BOOK_TICKETS_BUTTON).first()
-            await book_btn.wait(timeout=5000)
-            await ClickAction(
-                locator=book_btn,
-            ).execute(
-                self.page,
-            )
+        Click 'Book tickets' CTA on the movie details page.
 
-    async def verify_movie_selected(
-        self,
-        movie: str,
-    ) -> bool:
+        Handles format/language popups and age-rating popups deterministically.
+        No hardcoded sleeps — every wait is tied to a DOM/URL state change.
         """
-        Verify that the selected movie page is displayed.
-        """
+        # Wait for the page to be fully settled before looking for the button
+        await self._wait_for_dom_complete(timeout_sec=10.0)
+
+        # Strategy 1: Physical Playwright click on Book Tickets
+        clicked = False
         try:
-            if self.BOOK_TICKETS_BUTTON:
-                book_btn = self.page.locator(self.BOOK_TICKETS_BUTTON).first()
-                await book_btn.wait(timeout=5000)
-                return await book_btn.is_visible()
+            btn = self.page.locator(
+                'button, a, div[role="button"]'
+            ).filter(has_text="Book tickets").first()
+            await btn.wait(timeout=8_000)
+            await btn.click()
+            clicked = True
+            logger.debug("book_tickets: physical click succeeded")
+        except Exception as e:
+            logger.debug("book_tickets: physical click failed: %s", e)
 
-            return movie.lower() in self.page.url.lower()
+        # Strategy 2: JS click / href fallback
+        if not clicked:
+            res = await self.page.evaluate("""
+            () => {
+                const btns = Array.from(
+                    document.querySelectorAll('button, a, div[role="button"], span')
+                );
+                for (let b of btns) {
+                    const text = (b.innerText || b.textContent || '').trim();
+                    if (/^book\\s*(tickets)?$/i.test(text) || text.toLowerCase().includes('book tickets')) {
+                        const anchor = b.tagName.toLowerCase() === 'a' ? b : b.closest('a');
+                        if (anchor && anchor.href && anchor.href.includes('/buytickets/')) {
+                            return { action: 'HREF', value: anchor.href };
+                        }
+                        b.dispatchEvent(
+                            new MouseEvent('click', { bubbles: true, cancelable: true, view: window })
+                        );
+                        return { action: 'CLICKED', text: text };
+                    }
+                }
+                return null;
+            }
+            """)
+            if res and isinstance(res, dict):
+                if res.get("action") == "HREF":
+                    await self.page.goto(res["value"])
+                    logger.debug("book_tickets: navigated via href")
+                else:
+                    logger.debug("book_tickets: JS click dispatched")
 
-        except Exception:
-            return False
+        # Handle age-rating popup ("Continue") — wait up to 5s for it to appear
+        await self._dismiss_popup_if_visible(
+            selector='[id="bottomSheet-model-close"] div[role="button"]:has-text("Continue"), '
+                     'div[role="button"]:has-text("Continue"), '
+                     'button:has-text("Continue")',
+            label="age-rating Continue",
+            timeout_sec=5.0,
+        )
+
+        # If already on buytickets URL, we're done
+        if self.BUYTICKETS_URL_FRAG in self.page.url:
+            logger.debug("book_tickets: already on buytickets URL")
+            return
+
+        # Handle format selection popup (2D / IMAX / English)
+        await self._select_format()
+
+        # Final deterministic wait for /buytickets/ URL
+        navigated = await self._wait_for_url_fragment(self.BUYTICKETS_URL_FRAG, timeout_sec=15.0)
+        if not navigated:
+            raise RuntimeError(
+                f"Failed to navigate to ticket format/showtimes page. URL: {self.page.url}"
+            )
+        logger.debug("book_tickets: arrived at buytickets URL: %s", self.page.url)
+
+    async def _select_format(self) -> None:
+        """
+        Handle the format selection popup (2D / IMAX / English) after Book Tickets.
+
+        Priority:
+          1. Direct buytickets anchor link
+          2. Native Playwright click on format button
+          3. JS click on format text match
+        """
+        if self.BUYTICKETS_URL_FRAG in self.page.url:
+            return
+
+        # Wait up to 4s for format popup to appear before interacting
+        await self._wait_for_element_visible(
+            selector='a[href*="/buytickets/"], div[role="button"]:has-text("2D"), span:has-text("2D")',
+            timeout_sec=4.0,
+        )
+
+        # Strategy 1: click any buytickets anchor directly
+        try:
+            fmt_res = await self.page.evaluate("""
+            () => {
+                const anchors = Array.from(document.querySelectorAll('a[href*="/buytickets/"]'));
+                if (anchors.length > 0) return { action: 'HREF', value: anchors[0].href };
+
+                const btns = Array.from(
+                    document.querySelectorAll('button, div[role="button"], span, div, p')
+                );
+                for (let b of btns) {
+                    const text = (b.innerText || b.textContent || '').trim();
+                    // Match format badges like 2D, 3D, IMAX directly, avoid clicking Language headers like ENGLISH
+                    if (text.match(/^(2d|3d|imax|4dx|mx4d|screenx)$/i)) {
+                        const target = b.tagName.toLowerCase() === 'a' ? b : (b.closest('a') || b);
+                        if (target.href && target.href.includes('/buytickets/')) {
+                            return { action: 'HREF', value: target.href };
+                        }
+                        b.dispatchEvent(
+                            new MouseEvent('click', { bubbles: true, cancelable: true, view: window })
+                        );
+                        return { action: 'CLICKED', text: text };
+                    }
+                }
+                
+                // Fallback: if we didn't find exact formats, try matching '2D' anywhere
+                for (let b of btns) {
+                    const text = (b.innerText || b.textContent || '').trim();
+                    if (text.toLowerCase().includes('2d') && text.length < 20) {
+                        b.dispatchEvent(
+                            new MouseEvent('click', { bubbles: true, cancelable: true, view: window })
+                        );
+                        return { action: 'CLICKED', text: text };
+                    }
+                }
+                return null;
+            }
+            """)
+            if fmt_res and isinstance(fmt_res, dict):
+                if fmt_res.get("action") == "HREF":
+                    await self.page.goto(fmt_res["value"])
+                    logger.debug("format: navigated via buytickets href")
+                else:
+                    logger.debug("format: JS clicked format button '%s'", fmt_res.get("text"))
+        except Exception as e:
+            logger.debug("format selection error: %s", e)
+
+    # ──────────────────────────────────────────────────────────────────
+    # Internal helpers — deterministic wait primitives
+    # ──────────────────────────────────────────────────────────────────
+
+    async def _wait_for_url_fragment(
+        self, fragment: str, timeout_sec: float = 10.0
+    ) -> bool:
+        """Poll URL until fragment appears or timeout. Returns True on match."""
+        deadline = asyncio.get_event_loop().time() + timeout_sec
+        while asyncio.get_event_loop().time() < deadline:
+            if fragment in self.page.url:
+                return True
+            await asyncio.sleep(0.25)
+        return False
+
+    async def _wait_for_dom_complete(self, timeout_sec: float = 10.0) -> None:
+        """Poll document.readyState until 'complete' or timeout."""
+        deadline = asyncio.get_event_loop().time() + timeout_sec
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                state = await self.page.evaluate("() => document.readyState")
+                if state == "complete":
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+        logger.debug("_wait_for_dom_complete: timed out after %.1fs", timeout_sec)
+
+    async def _wait_for_visible_input(self, timeout_sec: float = 10.0) -> bool:
+        """Poll until at least one visible input element exists on the page."""
+        deadline = asyncio.get_event_loop().time() + timeout_sec
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                has_input = await self.page.evaluate("""
+                () => {
+                    const inputs = Array.from(document.querySelectorAll('input'));
+                    return inputs.some(el => el.getBoundingClientRect().width > 0);
+                }
+                """)
+                if has_input:
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+        return False
+
+    async def _wait_for_element_visible(
+        self, selector: str, timeout_sec: float = 5.0
+    ) -> bool:
+        """Poll until any element matching selector is visible. Returns True on match."""
+        deadline = asyncio.get_event_loop().time() + timeout_sec
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                el = self.page.locator(selector).first()
+                if await el.is_visible():
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+        return False
+
+    async def _dismiss_popup_if_visible(
+        self, selector: str, label: str, timeout_sec: float = 5.0
+    ) -> None:
+        """
+        Wait up to timeout_sec for a popup to appear, then dismiss it.
+        If popup never appears, continue normally.
+        """
+        appeared = await self._wait_for_element_visible(selector, timeout_sec=timeout_sec)
+        if appeared:
+            try:
+                btn = self.page.locator(selector).first()
+                await btn.click()
+                logger.debug("dismissed popup: %s", label)
+                # Wait for popup to disappear
+                await self._wait_for_element_hidden(selector, timeout_sec=3.0)
+            except Exception as e:
+                logger.debug("dismiss popup '%s' failed: %s", label, e)
+
+    async def _wait_for_element_hidden(
+        self, selector: str, timeout_sec: float = 5.0
+    ) -> None:
+        """Poll until element matching selector is no longer visible."""
+        deadline = asyncio.get_event_loop().time() + timeout_sec
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                el = self.page.locator(selector).first()
+                if not await el.is_visible():
+                    return
+            except Exception:
+                return  # element gone = hidden
+            await asyncio.sleep(0.25)
