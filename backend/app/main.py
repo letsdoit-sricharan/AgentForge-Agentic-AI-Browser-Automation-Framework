@@ -8,6 +8,7 @@ mounts the static demo UI, and manages application lifecycle events.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -84,7 +85,9 @@ app.include_router(
 # ---------------------------------------------------------------------------
 # Static demo UI
 # ---------------------------------------------------------------------------
-app.mount("/demo", StaticFiles(directory="app/static", html=True), name="static")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+if STATIC_DIR.exists():
+    app.mount("/demo", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
 
 
 # ---------------------------------------------------------------------------

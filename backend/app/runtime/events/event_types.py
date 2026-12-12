@@ -75,3 +75,8 @@ class WorkflowEventType(str, Enum):
 
     CHECKPOINT_CREATED = "workflow.checkpoint.created"
     CHECKPOINT_RESTORED = "workflow.checkpoint.restored"
+
+    # ── LLM Recovery events ───────────────────────────────────────────────
+    STEP_RECOVERY_ATTEMPTED = "workflow.step.recovery_attempted"
+    STEP_RECOVERY_SUCCEEDED = "workflow.step.recovery_succeeded"
+    STEP_RECOVERY_FAILED    = "workflow.step.recovery_failed"

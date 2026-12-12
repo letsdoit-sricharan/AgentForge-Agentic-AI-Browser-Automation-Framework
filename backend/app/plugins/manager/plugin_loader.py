@@ -58,8 +58,9 @@ class PluginLoader:
 
         plugin_names = []
 
+        ignored_dirs = {"interfaces", "exceptions", "manager", "models", "registry", "tests"}
         for item in self._plugins_dir.iterdir():
-            if item.is_dir() and not item.name.startswith("_"):
+            if item.is_dir() and not item.name.startswith(("_", ".")) and item.name not in ignored_dirs:
                 # Check if it has a plugin.py file
                 plugin_file = item / "plugin.py"
                 if plugin_file.exists():

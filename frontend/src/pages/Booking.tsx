@@ -12,6 +12,7 @@ import { WorkflowTimeline } from '@/components/booking/WorkflowTimeline';
 import { ResultCard } from '@/components/booking/ResultCard';
 import { ErrorCard } from '@/components/booking/ErrorCard';
 import { QRPaymentModal } from '@/components/booking/QRPaymentModal';
+import { bookingService } from '@/services/bookingService';
 
 export const Booking: React.FC = () => {
   const { submitBooking, reset, isSubmitting, status, result, errors, requestId } = useBooking();
@@ -26,6 +27,35 @@ export const Booking: React.FC = () => {
     seat_preference: '',
     ticket_count: 1,
   });
+
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [isParsing, setIsParsing] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
+
+  const handleAiParse = async () => {
+    if (!aiPrompt.trim()) return;
+    setIsParsing(true);
+    setAiFeedback(null);
+    try {
+      const res = await bookingService.parsePrompt(aiPrompt);
+      const input = res.booking_input;
+      setFormData({
+        movie: input.movie || '',
+        city: input.city || '',
+        show_date: input.show_date || '',
+        preferred_theatre: input.preferred_theatre || '',
+        preferred_time: input.preferred_time || '',
+        seat_preference: input.seat_preference || '',
+        ticket_count: input.ticket_count || 1,
+      });
+      setAiFeedback(`✨ Extracted with ${(res.confidence * 100).toFixed(0)}% confidence! Review and confirm below.`);
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || 'Failed to parse prompt with AI';
+      setAiFeedback(`⚠️ ${msg}`);
+    } finally {
+      setIsParsing(false);
+    }
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -111,7 +141,59 @@ export const Booking: React.FC = () => {
 
         {/* Input Form (Visible initially) */}
         {showForm && (
-          <Card title="New Booking Request">
+          <>
+            {/* AI Natural Language Extractor Card */}
+            <Card title="⚡ Quick Prompt (AI Auto-Fill)">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-sm)' }}>
+                <p style={{ margin: 0, fontSize: '0.9rem', color: '#666' }}>
+                  Describe what you want to book in plain English, and the LLM will extract and populate the booking parameters automatically.
+                </p>
+                <div style={{ display: 'flex', gap: 'var(--spacing-sm)', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    style={{
+                      flex: 1,
+                      padding: '10px 14px',
+                      borderRadius: '6px',
+                      border: '1px solid #ccc',
+                      fontSize: '0.95rem',
+                    }}
+                    placeholder="e.g. Book 2 tickets for Deadpool & Wolverine in Mumbai tomorrow night at PVR"
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAiParse();
+                      }
+                    }}
+                    disabled={isParsing || isWorking}
+                  />
+                  <Button
+                    type="button"
+                    onClick={handleAiParse}
+                    disabled={isParsing || !aiPrompt.trim()}
+                    style={{ whiteSpace: 'nowrap' }}
+                  >
+                    {isParsing ? 'Extracting...' : '✨ Auto-Fill with AI'}
+                  </Button>
+                </div>
+                {aiFeedback && (
+                  <div style={{
+                    padding: '8px 12px',
+                    borderRadius: '4px',
+                    fontSize: '0.88rem',
+                    backgroundColor: aiFeedback.startsWith('✨') ? '#e6f7ff' : '#fff1f0',
+                    color: aiFeedback.startsWith('✨') ? '#0050b3' : '#cf1322',
+                    border: `1px solid ${aiFeedback.startsWith('✨') ? '#91d5ff' : '#ffa39e'}`,
+                  }}>
+                    {aiFeedback}
+                  </div>
+                )}
+              </div>
+            </Card>
+
+            <Card title="Booking Parameters">
             <form onSubmit={handleSubmit}>
               <fieldset disabled={isWorking} style={{ border: 'none', padding: 0, margin: 0 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 var(--spacing-md)' }}>
@@ -180,7 +262,8 @@ export const Booking: React.FC = () => {
               </fieldset>
             </form>
           </Card>
-        )}
+        </>
+      )}
 
         {/* Loading Experience & Workflow Timeline */}
         {isWorking && (

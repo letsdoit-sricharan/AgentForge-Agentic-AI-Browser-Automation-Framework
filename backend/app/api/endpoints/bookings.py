@@ -67,6 +67,19 @@ _orchestrator = ExecutionOrchestrator(_plugin_manager)
 # ---------------------------------------------------------------------------
 # Request model
 # ---------------------------------------------------------------------------
+class ParsePromptInput(BaseModel):
+    """Input payload for natural language prompt parsing."""
+    prompt: str = Field(..., description="Natural language prompt describing what you want to book.")
+
+
+class ParsePromptResponse(BaseModel):
+    """Result of natural language prompt parsing."""
+    booking_input: BookingInput
+    intent: str
+    confidence: float
+    raw_prompt: str
+
+
 class BookingInput(BaseModel):
     """
     Input payload for submitting a BookMyShow booking request.
@@ -193,6 +206,57 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+@router.post(
+    "/parse-prompt",
+    status_code=status.HTTP_200_OK,
+    response_model=ParsePromptResponse,
+    summary="Parse natural language booking prompt with LLM",
+    description="Converts unstructured natural language into structured, validated BookingInput parameters.",
+)
+async def parse_prompt_endpoint(payload: ParsePromptInput) -> ParsePromptResponse:
+    """
+    Parse a user's natural language booking prompt using the LLM extraction engine.
+    """
+    from datetime import datetime
+    from app.planner.llm_extractor import LLMBookingExtractor
+
+    extractor = LLMBookingExtractor()
+    try:
+        extracted = await extractor.parse_prompt(payload.prompt)
+        
+        # Parse show_date string to datetime.date
+        parsed_date = datetime.strptime(extracted.show_date, "%Y-%m-%d").date()
+
+        booking_input = BookingInput(
+            city=extracted.city,
+            movie=extracted.movie,
+            show_date=parsed_date,
+            preferred_time=extracted.preferred_time,
+            preferred_theatre=extracted.preferred_theatre,
+            seat_preference=extracted.seat_preference,
+            ticket_count=extracted.ticket_count,
+        )
+
+        return ParsePromptResponse(
+            booking_input=booking_input,
+            intent=extracted.intent,
+            confidence=extracted.confidence,
+            raw_prompt=payload.prompt,
+        )
+    except Exception as exc:
+        err_msg = str(exc)
+        logger.error("Failed to parse prompt with LLM: %s", err_msg)
+        if "insufficient_quota" in err_msg or "429" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail="OpenAI API quota exceeded. Please check credits at https://platform.openai.com/settings/organization/billing.",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error parsing booking prompt: {err_msg}",
+        ) from exc
+
+
 @router.post(
     "/",
     status_code=status.HTTP_202_ACCEPTED,

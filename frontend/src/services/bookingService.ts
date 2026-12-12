@@ -11,6 +11,11 @@ export const bookingService = {
     return response.data;
   },
 
+  parsePrompt: async (prompt: string): Promise<{ booking_input: BookingRequest; intent: string; confidence: number }> => {
+    const response = await apiClient.post(`${API_ENDPOINTS.BOOKINGS}/parse-prompt`, { prompt });
+    return response.data;
+  },
+
   getBookingStatus: async (requestId: string): Promise<BookingStatus> => {
     const response = await apiClient.get(`${API_ENDPOINTS.BOOKINGS}/${requestId}`);
     return response.data;

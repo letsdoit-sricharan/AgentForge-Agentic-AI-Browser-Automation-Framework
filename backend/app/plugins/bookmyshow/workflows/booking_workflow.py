@@ -45,6 +45,7 @@ from app.plugins.bookmyshow.steps.generate_qr_payment import GenerateQRPaymentSt
 from app.plugins.bookmyshow.steps.monitor_payment import MonitorPaymentStep
 from app.plugins.bookmyshow.steps.ticket_retrieval import TicketRetrievalStep
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
+from app.agent.llm_monitor import LLMWorkflowMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class BookingWorkflow(Workflow):
         super().__init__()
 
         self._validator = BookingValidator()
+        self._monitor = LLMWorkflowMonitor()
 
         # Workflow steps in execution order
         # STOP at ChooseSeatsStep — no payment, no login
@@ -146,6 +148,12 @@ class BookingWorkflow(Workflow):
         )
 
         # ── Step execution ────────────────────────────────────────────
+        # Payment steps must NEVER be automated by LLM.  The monitor is
+        # deliberately skipped for these two steps so human approval is
+        # preserved unconditionally.
+        _PAYMENT_STEPS = {"generate_qr_payment", "monitor_payment"}
+        _MAX_RECOVERY_ATTEMPTS = 2
+
         for step in self.steps:
             emit(WorkflowEventType.TASK_STARTED, task_name=step.name)
             step_start = time.perf_counter()
@@ -154,7 +162,80 @@ class BookingWorkflow(Workflow):
 
             duration = time.perf_counter() - step_start
 
-            # Per-step numbered screenshot
+            # ── LLM recovery loop (non-payment steps only) ──────────────
+            if not result.success and step.name not in _PAYMENT_STEPS:
+                recovery_attempts = 0
+
+                while not result.success and recovery_attempts < _MAX_RECOVERY_ATTEMPTS:
+                    recovery_attempts += 1
+                    logger.warning(
+                        "Step '%s' failed (attempt %d/%d): %s — invoking LLM monitor.",
+                        step.name, recovery_attempts, _MAX_RECOVERY_ATTEMPTS, result.message,
+                    )
+
+                    # Ask LLM (or heuristic fallback) for a recovery action
+                    recovery = await self._monitor.analyze_failure_and_recover(
+                        context.page, step.name, result.message
+                    )
+
+                    emit(
+                        WorkflowEventType.STEP_RECOVERY_ATTEMPTED,
+                        task_name=step.name,
+                        message=(
+                            f"[{recovery.action}] {recovery.reasoning} "
+                            f"(confidence={recovery.confidence:.0%})"
+                        ),
+                    )
+                    logger.info(
+                        "LLM recovery decision: action=%s target='%s' confidence=%.2f",
+                        recovery.action, recovery.target_text_or_selector, recovery.confidence,
+                    )
+
+                    # Hard ABORT — no retry possible
+                    if recovery.action == "ABORT":
+                        emit(
+                            WorkflowEventType.STEP_RECOVERY_FAILED,
+                            task_name=step.name,
+                            message=f"LLM determined failure is unrecoverable: {recovery.reasoning}",
+                        )
+                        break  # exit inner loop; handled by outer failure block below
+
+                    # SKIP_STEP — treat as success, advance to next step
+                    if recovery.action == "SKIP_STEP":
+                        emit(
+                            WorkflowEventType.STEP_RECOVERY_SUCCEEDED,
+                            task_name=step.name,
+                            message=f"Step skipped by LLM: {recovery.reasoning}",
+                        )
+                        result = type(result)(success=True, message="Skipped by LLM monitor.")
+                        break
+
+                    # DISMISS_MODAL / CLICK_ELEMENT / RETRY — execute then retry step
+                    applied = await self._monitor.execute_recovery(context.page, recovery)
+                    if not applied:
+                        logger.warning("Recovery action '%s' could not be applied.", recovery.action)
+                        # Try next recovery attempt with fresh page state
+                        continue
+
+                    # Retry the step once after recovery
+                    result = await step.execute(context)
+                    if result.success:
+                        emit(
+                            WorkflowEventType.STEP_RECOVERY_SUCCEEDED,
+                            task_name=step.name,
+                            message=f"Step recovered after '{recovery.action}': {recovery.reasoning}",
+                        )
+                        break
+                    # else: loop continues for next recovery attempt
+
+                if not result.success:
+                    emit(
+                        WorkflowEventType.STEP_RECOVERY_FAILED,
+                        task_name=step.name,
+                        message=f"Step could not be recovered after {recovery_attempts} attempt(s).",
+                    )
+
+            # ── Per-step numbered screenshot ────────────────────────────
             try:
                 filename = f"{step_idx:02d}_{step.name}.png"
                 await context.page.screenshot(

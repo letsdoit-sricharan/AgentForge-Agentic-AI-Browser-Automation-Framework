@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     # LLM / AI
     # -----------------------------------------------------------------------
     OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4o-mini"
 
     # -----------------------------------------------------------------------
     # Browser Engine
