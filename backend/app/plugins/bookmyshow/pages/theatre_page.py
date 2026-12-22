@@ -21,6 +21,7 @@ import logging
 
 from app.actions.element import ClickAction
 from app.plugin_framework.pages import BasePage
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -358,8 +359,8 @@ class TheatrePage(BasePage):
                         "() => { document.querySelectorAll('[data-forge-target]')"
                         ".forEach(el => el.removeAttribute('data-forge-target')); }"
                     )
-                except Exception:
-                    pass
+                except BROWSER_ERRORS as exc:
+                    logger.debug("select_show: optional step skipped: %s", exc)
 
         # Fallback: ARIA-label-based JS click
         if not clicked:
@@ -413,8 +414,8 @@ class TheatrePage(BasePage):
                     # Wait for popup to disappear
                     await self._wait_for_hidden(rating_selector, timeout_sec=3.0)
                     return
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("_dismiss_rating_popup: optional step skipped: %s", exc)
             await asyncio.sleep(0.4)
 
     async def _wait_for_hidden(self, selector: str, timeout_sec: float = 3.0) -> None:
@@ -454,8 +455,8 @@ class TheatrePage(BasePage):
                 if await terms_btn.is_visible():
                     logger.debug("verify_show_selected: terms button visible")
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("verify_show_selected: optional step skipped: %s", exc)
 
             await asyncio.sleep(0.4)
 
@@ -480,5 +481,5 @@ class TheatrePage(BasePage):
                 # Wait for terms modal to dismiss
                 await self._wait_for_hidden(self.ACCEPT_TERMS_BUTTON, timeout_sec=3.0)
                 logger.debug("terms accepted")
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("accept_terms: optional step skipped: %s", exc)

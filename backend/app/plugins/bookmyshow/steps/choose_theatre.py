@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
 from app.plugins.bookmyshow.selection.policy import SelectionStatus, select_theatre
@@ -28,7 +28,6 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +76,4 @@ class ChooseTheatreStep(BaseBookMyShowStep):
         save_booking_state(context, state)
         logger.info("  [choose_theatre] observed theatre: '%s'", chosen.label)
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_theatre.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_theatre.png")

@@ -19,13 +19,17 @@ Does NOT:
 from __future__ import annotations
 
 import asyncio
+import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
+from app.plugin_framework.errors import BROWSER_ERRORS
+from app.plugin_framework.steps.step_result import StepResult
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.pages.payment_page import PaymentPage
 from app.plugins.bookmyshow.pages.seat_page import SeatPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
+
+logger = logging.getLogger(__name__)
 
 
 class InitiatePaymentStep(BaseBookMyShowStep):
@@ -46,34 +50,30 @@ class InitiatePaymentStep(BaseBookMyShowStep):
     async def perform(
         self,
         context: WorkflowContext,
-    ) -> None:
+    ) -> StepResult | None:
         seat_page = SeatPage(context)
         payment_page = PaymentPage(context)
 
         # 1. Trigger proceed on seat page if not already clicked
         try:
             await seat_page.click_proceed()
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            # Proceed may already have been clicked by the seat step.
+            logger.debug("initiate_payment: click_proceed skipped: %s", exc)
 
         # Dismiss F&B or add-on popups if present
         await payment_page.dismiss_add_ons()
 
-        try:
-            await context.page.screenshot(ScreenshotOptions(path=artifact_path("15_proceed_clicked.png")))
-        except Exception:
-            pass
+        await save_screenshot(context.page, "15_proceed_clicked.png")
 
         # Demonstration pause: proceed clicked
         await asyncio.sleep(2.5)
 
         # 2. Wait for payment/checkout page interface
         payment_ready = await payment_page.wait_for_payment_page(timeout_sec=15)
-        
-        try:
-            await context.page.screenshot(ScreenshotOptions(path=artifact_path("16_payment_page.png")))
-        except Exception:
-            pass
+        await save_screenshot(context.page, "16_payment_page.png")
+        if not payment_ready:
+            return StepResult.failed("Payment page did not load within 15s.")
 
         # Demonstration pause: payment page loaded
         await asyncio.sleep(2.5)
@@ -86,10 +86,7 @@ class InitiatePaymentStep(BaseBookMyShowStep):
         context.input_data["payment_summary"] = summary
         context.input_data["payment_methods"] = methods
 
-        try:
-            await context.page.screenshot(ScreenshotOptions(path=artifact_path("17_booking_summary.png")))
-        except Exception:
-            pass
+        await save_screenshot(context.page, "17_booking_summary.png")
 
         # Demonstration pause: booking summary verified
         await asyncio.sleep(2.5)

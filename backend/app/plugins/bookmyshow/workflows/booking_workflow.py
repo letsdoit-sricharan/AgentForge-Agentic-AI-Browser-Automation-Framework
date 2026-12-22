@@ -21,7 +21,6 @@ from __future__ import annotations
 import logging
 import time
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow import Workflow
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugin_framework.workflow.workflow_result import WorkflowResult
@@ -41,6 +40,8 @@ from app.plugins.bookmyshow.steps.skip_food import SkipFoodStep
 from app.plugins.bookmyshow.steps.contact_details import ContactDetailsStep
 from app.plugins.bookmyshow.steps.verify_booking import VerifyBookingStep
 from app.plugin_framework.safety import block_reason
+from app.plugin_framework.steps.step_result import StepStatus
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
 from app.plugins.bookmyshow.state.booking_state import (
     ExecutionStatus,
@@ -48,7 +49,6 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.agent.llm_monitor import LLMWorkflowMonitor
-from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,29 @@ class BookingWorkflow(Workflow):
 
             duration = time.perf_counter() - step_start
 
+            # A step that cannot decide on its own asks the user. This is not
+            # a failure: no recovery, no retry; the job waits for an answer.
+            if getattr(result, "status", None) is StepStatus.NEEDS_INPUT:
+                booking_state.execution_status = ExecutionStatus.BLOCKED
+                booking_state.failure = None
+                save_booking_state(context, booking_state)
+                emit(
+                    WorkflowEventType.WORKFLOW_NEEDS_INPUT,
+                    task_name=step.name,
+                    message=result.question,
+                )
+                logger.info("WORKFLOW_NEEDS_INPUT | %s | %s", step.name, result.question)
+                return WorkflowResult(
+                    success=False,
+                    message=f"Needs input at step '{step.name}': {result.question}",
+                    data={
+                        "booking_state": booking_state.to_dict(),
+                        "needs_input": True,
+                        "question": result.question,
+                        "step": step.name,
+                    },
+                )
+
             # Do not retry or invoke LLM recovery if a consequential action or
             # payment-boundary encounter already occurred during this step.
             can_attempt_recovery = (
@@ -297,23 +320,12 @@ class BookingWorkflow(Workflow):
                     )
 
             # ── Per-step numbered screenshot ────────────────────────────
-            try:
-                filename = f"{step_idx:02d}_{step.name}.png"
-                await context.page.screenshot(
-                    ScreenshotOptions(path=artifact_path(filename))
-                )
+            if await save_screenshot(context.page, f"{step_idx:02d}_{step.name}.png"):
                 step_idx += 1
-            except Exception:
-                pass
 
             if not result.success:
                 # Failure screenshot
-                try:
-                    await context.page.screenshot(
-                        ScreenshotOptions(path=artifact_path("WORKFLOW_FAILURE.png"))
-                    )
-                except Exception:
-                    pass
+                await save_screenshot(context.page, "WORKFLOW_FAILURE.png")
 
                 msg = f"Workflow failed at step '{step.name}': {result.message}"
                 booking_state.execution_status = ExecutionStatus.FAILED

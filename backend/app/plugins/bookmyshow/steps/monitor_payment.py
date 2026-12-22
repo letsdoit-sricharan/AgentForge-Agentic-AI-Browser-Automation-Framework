@@ -19,6 +19,8 @@ class MonitorPaymentStep(BaseBookMyShowStep):
     """
 
     irreversible = True  # gated by app.plugin_framework.safety
+    # Waits up to 5 minutes for the user to pay on their phone.
+    timeout_seconds = 330.0
 
     @property
     def name(self) -> str:

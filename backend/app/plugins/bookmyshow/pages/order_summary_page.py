@@ -20,7 +20,7 @@ class OrderSummaryPage(BasePage):
         Wait for the order summary page to load.
         """
         logger.debug("wait_for_order_summary: verifying page...")
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 url = self.page.url
                 if "order-summary" in url or "checkout" in url:

@@ -23,7 +23,8 @@ import re
 from app.actions.element import FillAction
 from app.browser_engine.models.load_state import LoadState
 from app.plugin_framework.pages import BasePage
-from app.core.artifacts import artifact_path
+from app.plugin_framework.errors import BROWSER_ERRORS
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +93,7 @@ class MoviePage(BasePage):
         # Step 6: Wait for a visible input element to confirm modal is mounted
         input_visible = await self._wait_for_visible_input(timeout_sec=10.0)
         if not input_visible:
-            from app.browser_engine.models.screenshot_options import ScreenshotOptions
-            await self.page.screenshot(
-                ScreenshotOptions(path=artifact_path("failure_search_modal_not_open.png"), full_page=True)
-            )
+            await save_screenshot(self.page, "failure_search_modal_not_open.png", full_page=True)
             raise RuntimeError(
                 "Search modal did not open after clicking the trigger. "
                 f"URL: {self.page.url}"
@@ -481,8 +479,8 @@ class MoviePage(BasePage):
                 state = await self.page.evaluate("() => document.readyState")
                 if state == "complete":
                     return
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("_wait_for_dom_complete: optional step skipped: %s", exc)
             await asyncio.sleep(0.25)
         logger.debug("_wait_for_dom_complete: timed out after %.1fs", timeout_sec)
 
@@ -499,8 +497,8 @@ class MoviePage(BasePage):
                 """)
                 if has_input:
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("_wait_for_visible_input: optional step skipped: %s", exc)
             await asyncio.sleep(0.25)
         return False
 
@@ -514,8 +512,8 @@ class MoviePage(BasePage):
                 el = self.page.locator(selector).first()
                 if await el.is_visible():
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("_wait_for_element_visible: optional step skipped: %s", exc)
             await asyncio.sleep(0.25)
         return False
 

@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.pages.checkout_page import CheckoutPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +43,7 @@ class ContactDetailsStep(BaseBookMyShowStep):
         has_terms = await page.wait_for_terms_popup()
         if has_terms:
             logger.info(f"[{self.name}] Terms popup detected. Accepting...")
-            await context.page.screenshot(ScreenshotOptions(path=artifact_path("18_terms_popup.png")))
+            await save_screenshot(context.page, "18_terms_popup.png")
             await asyncio.sleep(2.0) # Requested pause
             
             accepted = await page.accept_terms()
@@ -64,7 +63,7 @@ class ContactDetailsStep(BaseBookMyShowStep):
             raise RuntimeError("Contact Details page did not load.")
             
         logger.info(f"[{self.name}] Contact page visible.")
-        await context.page.screenshot(ScreenshotOptions(path=artifact_path("19_contact_details.png")))
+        await save_screenshot(context.page, "19_contact_details.png")
         await asyncio.sleep(2.0) # Requested pause
 
         # 3. Fill Contact Details
@@ -74,7 +73,7 @@ class ContactDetailsStep(BaseBookMyShowStep):
             raise RuntimeError("Failed to fill or validate Contact Details.")
             
         logger.info(f"[{self.name}] Contact details filled successfully.")
-        await context.page.screenshot(ScreenshotOptions(path=artifact_path("20_contact_filled.png")))
+        await save_screenshot(context.page, "20_contact_filled.png")
         
         # 4. Submit Contact Details
         logger.info(f"[{self.name}] submitting contact details...")
@@ -84,7 +83,7 @@ class ContactDetailsStep(BaseBookMyShowStep):
             raise RuntimeError("Failed to submit Contact Details.")
             
         logger.info(f"[{self.name}] Contact details submitted successfully.")
-        await context.page.screenshot(ScreenshotOptions(path=artifact_path("21_contact_submitted.png")))
+        await save_screenshot(context.page, "21_contact_submitted.png")
         await asyncio.sleep(2.0) # Requested pause
         
         # Store execution report data

@@ -26,6 +26,7 @@ from app.browser_engine.exceptions.timeout_errors import BrowserTimeoutError
 from app.browser_engine.models.load_state import LoadState
 from app.browser_engine.models.navigation_options import NavigationOptions
 from app.plugin_framework.pages import BasePage
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +112,8 @@ class HomePage(BasePage):
                 parts = url.split("/explore/home/")
                 if len(parts) > 1:
                     return parts[1].strip("/").split("?")[0]
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("get_current_city: optional step skipped: %s", exc)
         return None
 
     # ──────────────────────────────────────────────────────────────────
@@ -141,8 +142,8 @@ class HomePage(BasePage):
                 if await search_box.is_visible():
                     logger.debug("city popup already open (attempt %d)", attempt)
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("open_city_popup: optional step skipped: %s", exc)
 
             # Try clicking city-change trigger in header
             # BookMyShow renders the selected city name as a clickable div in the header
@@ -197,8 +198,8 @@ class HomePage(BasePage):
                 await ClickAction(locator=img_locator, force=True).execute(self.page)
                 logger.debug("city selected via popular city image: %s", city)
                 return
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("select_city: optional step skipped: %s", exc)
 
         # Strategy 2: span with exact text
         selector = self.CITY_RESULT_TEMPLATE.format(city)
@@ -208,8 +209,8 @@ class HomePage(BasePage):
             await ClickAction(locator=city_locator, force=True).execute(self.page)
             logger.debug("city selected via text span: %s", city)
             return
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("select_city: optional step skipped: %s", exc)
 
         # Strategy 3: JS-based text search in the dropdown
         result = await self.page.evaluate(

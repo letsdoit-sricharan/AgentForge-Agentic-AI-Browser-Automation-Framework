@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from app.runtime.tasks.exceptions import TaskError
+from app.runtime.tasks.exceptions import TaskError, TaskValidationError
 from app.runtime.tasks.task import Task
 from app.runtime.tasks.task_factory import TaskFactory
 
@@ -163,7 +163,7 @@ class TestTaskCreation:
         factory = TaskFactory()
         factory.register_task_class("test_task", TestTask)
 
-        with pytest.raises(Exception):
+        with pytest.raises(TaskValidationError):
             # Missing required argument 'name'
             factory.create_task("test_task", value=42)
 

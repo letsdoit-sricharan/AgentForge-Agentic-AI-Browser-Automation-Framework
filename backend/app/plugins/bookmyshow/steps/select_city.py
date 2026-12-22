@@ -10,8 +10,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +36,7 @@ class SelectCityStep(BaseBookMyShowStep):
         logger.info("Opening homepage and waiting for stabilization...")
         
         # 1. Take loaded screenshot
-        await home.page.screenshot(
-            ScreenshotOptions(path=artifact_path("01_homepage_loaded.png"), full_page=True)
-        )
+        await save_screenshot(home.page, "01_homepage_loaded.png", full_page=True)
 
         logger.info("Checking currently selected city...")
         current_city = await home.get_current_city()
@@ -51,9 +48,7 @@ class SelectCityStep(BaseBookMyShowStep):
             state.stage = BrowserStage.HOMEPAGE
             state.last_verified_action = "select_city"
             save_booking_state(context, state)
-            await home.page.screenshot(
-                ScreenshotOptions(path=artifact_path("03_city_selected.png"), full_page=True)
-            )
+            await save_screenshot(home.page, "03_city_selected.png", full_page=True)
             return
 
         logger.info("Waiting for city popup...")
@@ -69,9 +64,7 @@ class SelectCityStep(BaseBookMyShowStep):
         logger.info("City popup detected.")
         
         # 2. Take popup screenshot
-        await home.page.screenshot(
-            ScreenshotOptions(path=artifact_path("02_city_popup.png"), full_page=True)
-        )
+        await save_screenshot(home.page, "02_city_popup.png", full_page=True)
 
         logger.info(f"Selecting city: {request.city}")
         
@@ -83,7 +76,7 @@ class SelectCityStep(BaseBookMyShowStep):
         except Exception as e:
             error_msg = f"Failed to click city '{request.city}': {e}"
             logger.error(error_msg)
-            raise RuntimeError(error_msg)
+            raise RuntimeError(error_msg) from e
 
         logger.info("Verifying city selection...")
         
@@ -92,9 +85,7 @@ class SelectCityStep(BaseBookMyShowStep):
         
         if not is_selected:
             # Capture failure screenshot
-            await home.page.screenshot(
-                ScreenshotOptions(path=artifact_path("03_city_selected_failed.png"), full_page=True)
-            )
+            await save_screenshot(home.page, "03_city_selected_failed.png", full_page=True)
             error_msg = f"Unable to verify city '{request.city}' was selected."
             logger.error(error_msg)
             raise RuntimeError(error_msg)
@@ -105,8 +96,6 @@ class SelectCityStep(BaseBookMyShowStep):
         save_booking_state(context, state)
 
         # Success screenshot
-        await home.page.screenshot(
-            ScreenshotOptions(path=artifact_path("03_city_selected.png"), full_page=True)
-        )
+        await save_screenshot(home.page, "03_city_selected.png", full_page=True)
         
         logger.info("Verification passed.")

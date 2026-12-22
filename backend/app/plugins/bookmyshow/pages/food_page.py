@@ -19,7 +19,7 @@ class FoodPage(BasePage):
         Returns True if on the food page, False otherwise.
         """
         logger.debug("wait_for_food_page: verifying if food-and-beverages page is active...")
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 url = self.page.url
                 if "food-and-beverages" in url:
@@ -107,7 +107,7 @@ class FoodPage(BasePage):
         Verify navigation away from the food page.
         """
         logger.debug("verify_food_skipped: waiting for URL to change...")
-        for attempt in range(10):
+        for _attempt in range(10):
             url = self.page.url
             if "food-and-beverages" not in url:
                 logger.debug(f"verify_food_skipped: URL is now {url}, successfully navigated away.")

@@ -14,13 +14,12 @@ Does NOT:
 
 from __future__ import annotations
 
-from app.plugin_framework.steps.step_result import StepResult
-from app.plugin_framework.steps.workflow_step import WorkflowStep
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.pages.home_page import HomePage
+from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 
 
-class OpenHomepageStep(WorkflowStep):
+class OpenHomepageStep(BaseBookMyShowStep):
     """
     Workflow step responsible for opening the BookMyShow homepage.
     """
@@ -29,36 +28,16 @@ class OpenHomepageStep(WorkflowStep):
     def name(self) -> str:
         return "open_homepage"
 
-    async def execute(
-        self,
-        context: WorkflowContext,
-    ) -> StepResult:
-        """
-        Open and verify the BookMyShow homepage.
-        """
+    @property
+    def success_message(self) -> str:
+        return "BookMyShow homepage opened successfully."
 
+    async def perform(self, context: WorkflowContext) -> None:
         home_page = HomePage(context)
+        await home_page.open()
+        await home_page.wait_until_loaded()
 
-        try:
-            await home_page.open()
-
-            await home_page.wait_until_loaded()
-
-            loaded = await home_page.verify_loaded()
-
-            if not loaded:
-                return StepResult(
-                    success=False,
-                    message="Failed to verify BookMyShow homepage.",
-                )
-
-            return StepResult(
-                success=True,
-                message="BookMyShow homepage opened successfully.",
-            )
-
-        except Exception as exc:
-            return StepResult(
-                success=False,
-                message=f"Failed to open homepage: {exc}",
-            )
+    async def postcondition(self, context: WorkflowContext) -> str | None:
+        if not await HomePage(context).verify_loaded():
+            return "BookMyShow homepage did not load."
+        return None

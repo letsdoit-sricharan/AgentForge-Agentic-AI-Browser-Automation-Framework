@@ -19,7 +19,7 @@ class TicketPage(BasePage):
         Wait for the ticket confirmation page to load.
         """
         logger.debug("wait_for_ticket_page: verifying page...")
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 is_ready = await self.page.js_bridge.evaluate("""
                 () => {

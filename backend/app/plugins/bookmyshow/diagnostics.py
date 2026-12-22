@@ -21,8 +21,26 @@ from typing import Any
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.core.artifacts import artifact_path
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+async def save_screenshot(page: Any, name: str, *, full_page: bool = False) -> Path | None:
+    """Best-effort screenshot into the artifacts folder.
+
+    A failed screenshot must never fail a step: browser and disk errors are
+    logged and None is returned. Programming errors still propagate.
+    """
+    if page is None:  # no browser attached (e.g. a unit test)
+        return None
+    try:
+        path = artifact_path(name)
+        await page.screenshot(ScreenshotOptions(path=path, full_page=full_page))
+        return path
+    except (*BROWSER_ERRORS, OSError) as exc:
+        logger.warning("screenshot %s failed: %s", name, exc)
+        return None
 
 
 async def capture_failure_state(

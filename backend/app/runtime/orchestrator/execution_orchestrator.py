@@ -410,7 +410,7 @@ class ExecutionOrchestrator:
 
         errors: list[str] = []
         if hasattr(workflow_result, "success"):
-            success = bool(getattr(workflow_result, "success"))
+            success = bool(workflow_result.success)
             if not success:
                 msg = getattr(workflow_result, "message", None)
                 err = getattr(workflow_result, "error", None)

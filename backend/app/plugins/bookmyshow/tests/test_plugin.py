@@ -34,7 +34,12 @@ def test_plugin_metadata() -> None:
 
 
 class _DummyPage:
-    pass
+    """A page with no browser behind it: every use fails like a closed page."""
+
+    def __getattr__(self, name: str):
+        from app.browser_engine.exceptions.browser_errors import PageError
+
+        raise PageError(f"no browser in this test (page.{name})")
 
 
 class _DummySession:

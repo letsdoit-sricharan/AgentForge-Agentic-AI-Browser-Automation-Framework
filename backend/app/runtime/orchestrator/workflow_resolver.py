@@ -135,7 +135,7 @@ class WorkflowResolver:
 
         # Try workflows dict
         if hasattr(plugin, "workflows"):
-            workflows = getattr(plugin, "workflows")
+            workflows = plugin.workflows
             if isinstance(workflows, dict) and workflow_name in workflows:
                 return workflows[workflow_name]
 
@@ -169,7 +169,7 @@ class WorkflowResolver:
             return False
 
         # Check that execute is callable
-        execute = getattr(workflow, "execute")
+        execute = workflow.execute
         if not callable(execute):
             return False
 
@@ -192,7 +192,7 @@ class WorkflowResolver:
 
         # Check for workflows dict
         if hasattr(plugin, "workflows"):
-            workflows = getattr(plugin, "workflows")
+            workflows = plugin.workflows
             if isinstance(workflows, dict):
                 workflow_names.extend(workflows.keys())
 
@@ -234,14 +234,14 @@ class WorkflowResolver:
 
         # Check if execute is async
         if hasattr(workflow, "execute"):
-            execute = getattr(workflow, "execute")
+            execute = workflow.execute
             info["is_async"] = inspect.iscoroutinefunction(execute)
 
             # Get execute method signature
             try:
                 sig = inspect.signature(execute)
                 info["parameters"] = list(sig.parameters.keys())
-            except Exception:
-                pass
+            except (TypeError, ValueError) as exc:
+                logger.debug("get_workflow_info: optional step skipped: %s", exc)
 
         return info

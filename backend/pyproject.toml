@@ -48,7 +48,9 @@ target-version = "py310"
 extend-exclude = ["templates"]
 
 [tool.ruff.lint]
-# Baseline (plan M0): real errors only -- syntax, undefined names, unused
-# imports, bad escapes. Style rules (I, W29x, E7) and F841 are tightened in M3.
-select = ["E9", "F", "W605"]
-ignore = ["F841"]
+# Real errors (E9, F incl. unused variables, bad escapes) plus bugbear (B)
+# for likely bugs. B008 (call in default arg) and B024 (ABC without abstract
+# methods) are design choices here, not bugs. Pure style rules (E501, I, W29x)
+# are not enforced.
+select = ["E9", "F", "W605", "B"]
+ignore = ["B008", "B024"]

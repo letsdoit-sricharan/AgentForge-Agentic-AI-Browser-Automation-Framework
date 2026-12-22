@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.pages.movie_page import MoviePage
@@ -27,7 +26,8 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -58,29 +58,21 @@ class SearchMovieStep(BaseBookMyShowStep):
         page = MoviePage(context)
 
         logger.info(f"Searching movie: {request.movie}")
-        await page.page.screenshot(
-            ScreenshotOptions(path=artifact_path("03_search_movie.png"), full_page=True),
-        )
+        await save_screenshot(page.page, "03_search_movie.png", full_page=True)
         await page.search_movie(request.movie)
         
-        await page.page.screenshot(
-            ScreenshotOptions(path=artifact_path("04_search_box.png"), full_page=False),
-        )
+        await save_screenshot(page.page, "04_search_box.png")
 
         logger.info("Waiting for suggestions")
         await page.wait_for_search_results()
         
-        await page.page.screenshot(
-            ScreenshotOptions(path=artifact_path("05_search_results.png"), full_page=False),
-        )
+        await save_screenshot(page.page, "05_search_results.png")
 
         logger.info("Suggestions found")
         await page.select_movie(request.movie)
         
         logger.info("Selected movie")
-        await page.page.screenshot(
-            ScreenshotOptions(path=artifact_path("06_selected_movie.png"), full_page=False),
-        )
+        await save_screenshot(page.page, "06_selected_movie.png")
 
         logger.info("Navigating to movie page")
         is_verified = await page.verify_movie_page(request.movie)
@@ -91,12 +83,11 @@ class SearchMovieStep(BaseBookMyShowStep):
             title = await context.page.title()
             try:
                 suggestions = await page.get_search_results()
-            except Exception:
+            except BROWSER_ERRORS as exc:
+                logger.debug("search_movie: suggestions unavailable: %s", exc)
                 suggestions = []
                 
-            await page.page.screenshot(
-                ScreenshotOptions(path=artifact_path("failure.png"), full_page=True),
-            )
+            await save_screenshot(page.page, "failure.png", full_page=True)
             
             error_msg = (
                 f"Movie verification failed for '{request.movie}'.\n"
@@ -114,6 +105,4 @@ class SearchMovieStep(BaseBookMyShowStep):
         save_booking_state(context, state)
 
         logger.info("Movie verification passed")
-        await page.page.screenshot(
-            ScreenshotOptions(path=artifact_path("07_movie_page.png"), full_page=True),
-        )
+        await save_screenshot(page.page, "07_movie_page.png", full_page=True)

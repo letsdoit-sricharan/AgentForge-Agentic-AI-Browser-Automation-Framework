@@ -199,7 +199,7 @@ async def capability_based_execution_example():
             },
         )
 
-        print(f"Would execute: {plugin_name}.booking_workflow")
+        print(f"Would execute: {request.plugin_name}.{request.workflow_name}")
     else:
         print(f"No plugins found with '{capability}' capability")
 

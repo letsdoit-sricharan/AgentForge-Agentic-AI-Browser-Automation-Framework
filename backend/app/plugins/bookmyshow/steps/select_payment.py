@@ -1,11 +1,10 @@
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.pages.payment_page import PaymentPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +41,7 @@ class SelectPaymentStep(BaseBookMyShowStep):
         if not expanded:
             logger.warning("  [select_payment] Could not expand UPI options. It might be already expanded or not present.")
             
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("23_payment_options.png"), full_page=True)
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "23_payment_options.png", full_page=True)
 
         logger.info("  [select_payment] discovering available UPI apps...")
         apps = await payment_page.discover_upi_apps()
@@ -66,12 +60,7 @@ class SelectPaymentStep(BaseBookMyShowStep):
             await capture_failure_state(context.page, "phonepe_not_found")
             raise RuntimeError("PhonePe option could not be located or clicked.")
             
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("24_upi_apps.png"), full_page=True)
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "24_upi_apps.png", full_page=True)
             
         logger.info("  [select_payment] verifying payment handoff...")
         handoff_verified = await payment_page.verify_payment_handoff()
@@ -82,12 +71,7 @@ class SelectPaymentStep(BaseBookMyShowStep):
         else:
             logger.info("  [select_payment] Payment handoff verified.")
             
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("25_phonepe_waiting.png"), full_page=True)
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "25_phonepe_waiting.png", full_page=True)
             
         logger.info("  [select_payment] Workflow deliberately stopping to await user action on mobile.")
         return True

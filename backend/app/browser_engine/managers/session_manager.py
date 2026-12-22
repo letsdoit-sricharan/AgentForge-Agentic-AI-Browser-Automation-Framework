@@ -16,11 +16,15 @@ Must NOT:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 
 from app.browser_engine.interfaces.page import Page
 from app.browser_engine.interfaces.session import Session
+from app.browser_engine.exceptions.browser_errors import BrowserEngineError
+
+logger = logging.getLogger(__name__)
 
 
 class SessionManager:
@@ -63,8 +67,8 @@ class SessionManager:
         for page in pages:
             try:
                 await page.close()
-            except Exception:
-                pass
+            except BrowserEngineError as exc:
+                logger.debug("close: optional step skipped: %s", exc)
 
         self._pages.clear()
 

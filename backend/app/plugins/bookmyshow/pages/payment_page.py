@@ -5,6 +5,7 @@ import logging
 from typing import Any, Dict, List
 
 from app.plugin_framework.pages import BasePage
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +87,8 @@ class PaymentPage(BasePage):
                 """)
                 if is_visible:
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("_wait_for_qr_container: optional step skipped: %s", exc)
             await asyncio.sleep(1)
         return False
 
@@ -206,7 +207,7 @@ class PaymentPage(BasePage):
         Wait for the payment options page to load.
         """
         logger.debug("wait_for_payment_options: verifying page...")
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 is_ready = await self.page.js_bridge.evaluate("""
                 () => {
@@ -450,7 +451,7 @@ class PaymentPage(BasePage):
         Verifies that BookMyShow has initiated the payment handoff to PhonePe.
         """
         logger.debug("verify_payment_handoff: waiting for handoff state...")
-        for attempt in range(15):
+        for _attempt in range(15):
             try:
                 url = self.page.url
                 if "intent://" in url or "phonepe://" in url or "upi://" in url:

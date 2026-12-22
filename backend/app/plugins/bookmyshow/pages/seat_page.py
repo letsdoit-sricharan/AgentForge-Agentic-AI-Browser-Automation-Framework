@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from app.plugin_framework.pages import BasePage
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -33,11 +34,11 @@ class SeatPage(BasePage):
             select_btn2 = self.page.locator("#btnPopupAccept")
             if await select_btn2.is_visible():
                 await select_btn2.click(force=True)
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("wait_for_canvas: optional step skipped: %s", exc)
 
         # Poll Konva
-        for i in range(int(timeout_sec * 2)):
+        for _i in range(int(timeout_sec * 2)):
             try:
                 js = """
                 () => {
@@ -47,8 +48,8 @@ class SeatPage(BasePage):
                 ready = await self.page.js_bridge.evaluate(js)
                 if ready:
                     return True
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("wait_for_canvas: optional step skipped: %s", exc)
             await asyncio.sleep(0.5)
             
         return False
@@ -187,7 +188,7 @@ class SeatPage(BasePage):
         return await self.page.js_bridge.evaluate(js)
 
     async def click_proceed_button(self) -> bool:
-        for attempt in range(5):
+        for _attempt in range(5):
             if "seat-layout" not in self.page.url:
                 return True
                 
@@ -234,5 +235,5 @@ class SeatPage(BasePage):
             clicked = await self.page.js_bridge.evaluate(js)
             if clicked:
                 logger.debug("_dismiss_entry_modals_quick: clicked Accept via JS")
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("_dismiss_entry_modals_quick: optional step skipped: %s", exc)

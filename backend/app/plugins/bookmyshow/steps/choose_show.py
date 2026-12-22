@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
 from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
@@ -29,7 +28,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -83,12 +82,7 @@ class ChooseShowStep(BaseBookMyShowStep):
         if not state.selected_show.verified:
             raise RuntimeError("Showtime selection was not independently verified.")
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_show.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_show.png")
 
         # Accept terms if present
         await TheatrePage(context).accept_terms()

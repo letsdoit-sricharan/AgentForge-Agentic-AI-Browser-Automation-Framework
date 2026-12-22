@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - optional when running offline/mocked
 from app.agent.interfaces import StateEvaluator
 from app.agent.models import AgentSession, EvaluationAction, EvaluationResult, Observation
 from app.core.config import settings
+from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class LLMWorkflowMonitor(StateEvaluator):
     async def _capture_page_state(self, page: Any) -> Dict[str, Any]:
         """Gathers visible text, active modals, and interactive buttons from the page."""
         info = {
-            "url": getattr(page, "url", ""),
+            "url": "",
             "title": "",
             "visible_text": "",
             "active_modals": [],
@@ -116,9 +117,14 @@ class LLMWorkflowMonitor(StateEvaluator):
         }
 
         try:
+            info["url"] = page.url  # raises PageError if the page is gone
+        except BROWSER_ERRORS as exc:
+            logger.debug("_capture_page_state: url unavailable: %s", exc)
+
+        try:
             info["title"] = await page.title()
-        except Exception:
-            pass
+        except BROWSER_ERRORS as exc:
+            logger.debug("_capture_page_state: optional step skipped: %s", exc)
 
         try:
             # Extract lightweight snapshot of visible text and buttons
@@ -216,7 +222,6 @@ class LLMWorkflowMonitor(StateEvaluator):
         Rule-based heuristic fallback if LLM quota is exhausted or unreachable.
         """
         buttons = page_info.get("clickable_buttons", [])
-        modals = page_info.get("active_modals", [])
         text = page_info.get("visible_text", "").lower()
 
         # 1. Check for common dismissible modals

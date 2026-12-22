@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
@@ -28,7 +27,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +54,7 @@ class ChooseDateStep(BaseBookMyShowStep):
         movie_page = MoviePage(context)
         await movie_page.click_book_tickets()
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_date_after_book_tickets.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_date_after_book_tickets.png")
 
         # Step B: Select the requested date
         show_date_str = str(request.show_date)
@@ -84,11 +78,6 @@ class ChooseDateStep(BaseBookMyShowStep):
         state.last_verified_action = "choose_date"
         save_booking_state(context, state)
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_date_after_date.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_date_after_date.png")
 
         logger.info("  [choose_date] date selected: %s", show_date_str)

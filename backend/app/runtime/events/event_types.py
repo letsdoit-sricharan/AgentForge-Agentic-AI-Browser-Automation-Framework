@@ -70,6 +70,7 @@ class WorkflowEventType(str, Enum):
     TASK_STARTED = "workflow.task.started"
     TASK_COMPLETED = "workflow.task.completed"
     TASK_FAILED = "workflow.task.failed"
+    WORKFLOW_NEEDS_INPUT = "workflow.needs_input"
 
     PAYMENT_QR_READY = "PAYMENT_QR_READY"
 

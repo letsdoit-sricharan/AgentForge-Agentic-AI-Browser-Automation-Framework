@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
@@ -35,7 +34,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.core.artifacts import artifact_path
+from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
 
@@ -78,12 +77,7 @@ class ChooseSeatsStep(BaseBookMyShowStep):
 
         logger.info("  [choose_seats] canvas ready [OK]")
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_seats_canvas_ready.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_seats_canvas_ready.png")
 
         # ── Sub-step 2: Grounded observation & policy evaluation ─────
         logger.info("  [choose_seats] collecting grounded seat observation...")
@@ -116,12 +110,7 @@ class ChooseSeatsStep(BaseBookMyShowStep):
             await capture_failure_state(context.page, "seat_select_failed")
             raise RuntimeError(outcome.reason)
 
-        try:
-            await context.page.screenshot(
-                ScreenshotOptions(path=artifact_path("step_choose_seats_selected.png"))
-            )
-        except Exception:
-            pass
+        await save_screenshot(context.page, "step_choose_seats_selected.png")
 
         # ── Sub-step 4: Verify Proceed button (do NOT click Pay) ─────
         logger.info("  [choose_seats] verifying Proceed button (without clicking)...")

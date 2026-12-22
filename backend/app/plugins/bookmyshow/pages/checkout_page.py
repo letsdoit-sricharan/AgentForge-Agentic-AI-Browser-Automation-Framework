@@ -20,7 +20,7 @@ class CheckoutPage(BasePage):
         """
         logger.debug("wait_for_terms_popup: checking for terms popup...")
         # BookMyShow T&C popups can sometimes appear immediately or after a slight network delay
-        for attempt in range(10):
+        for _attempt in range(10):
             try:
                 has_popup = await self.page.js_bridge.evaluate("""
                 () => {

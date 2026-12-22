@@ -8,15 +8,19 @@ probe contains explicit evidence.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import uuid4
 
+from app.plugin_framework.errors import BROWSER_ERRORS
 from app.plugins.bookmyshow.state.booking_state import (
     BookingObservation,
     BrowserStage,
     Candidate,
     DialogObservation,
 )
+
+logger = logging.getLogger(__name__)
 
 # Fixed DOM/accessibility probe. Tags elements with data-forge-index so a later
 # click can target that index only. It does not receive a caller-supplied selector.
@@ -466,8 +470,8 @@ class BookMyShowObserver:
         if live and not title:
             try:
                 title = await page.title()
-            except Exception:
-                pass
+            except BROWSER_ERRORS as exc:
+                logger.debug("collect: optional step skipped: %s", exc)
         merged = dict(probe)
         merged["url"] = url
         merged["title"] = title

@@ -158,7 +158,7 @@ class PluginLoader:
         Returns:
             Plugin class or None if not found.
         """
-        for name, obj in inspect.getmembers(module, inspect.isclass):
+        for _name, obj in inspect.getmembers(module, inspect.isclass):
             # Check if it's a Plugin subclass (but not Plugin itself)
             if (
                 issubclass(obj, Plugin)
