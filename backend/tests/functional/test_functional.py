@@ -46,19 +46,22 @@ def block_llm(monkeypatch):
 def api(monkeypatch):
     """TestClient with the live-browser booking job replaced by a recorder."""
     from app.api.endpoints import bookings
+    from app.jobs import JobState, get_job_store
     from app.main import app
 
     calls: list[tuple[str, object]] = []
 
-    async def fake_execute(request_id, booking_input):
-        calls.append((request_id, booking_input))
-        bookings._EXECUTION_STATE[request_id] = {
-            "status": bookings.BookingStatus.COMPLETED,
-            "result": {"success": True, "message": "stubbed", "data": {"seats": ["A1"]}},
-            "errors": [],
-        }
+    async def fake_run_job(request_id):
+        store = get_job_store()
+        calls.append((request_id, store.get(request_id)))
+        store.transition(request_id, JobState.RUNNING)
+        store.transition(
+            request_id,
+            JobState.COMPLETED,
+            result={"success": True, "message": "stubbed", "data": {"seats": ["A1"]}},
+        )
 
-    monkeypatch.setattr(bookings, "_execute_booking", fake_execute)
+    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
     with TestClient(app) as client:
         client.calls = calls
         yield client
@@ -75,7 +78,7 @@ class TestBookingAPI:
         assert body["request_id"]
         assert body["status"].lower() == "queued"
         assert len(api.calls) == 1
-        assert api.calls[0][1].movie == "Dune"
+        assert api.calls[0][1].input["movie"] == "Dune"
 
     def test_status_roundtrip_after_job(self, api):
         rid = api.post("/api/bookings/", json=VALID_BOOKING).json()["request_id"]

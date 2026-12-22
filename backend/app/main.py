@@ -35,6 +35,9 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     logger.info(f"Environment: {settings.ENVIRONMENT}")
     logger.info("=" * 60)
 
+    if settings.JOBS_RESUME_ON_STARTUP:
+        bookings.resume_interrupted_jobs()
+
     yield
 
     logger.info("=" * 60)

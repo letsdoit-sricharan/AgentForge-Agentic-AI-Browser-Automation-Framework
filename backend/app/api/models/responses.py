@@ -7,19 +7,16 @@ a consistent, versioned contract for API consumers.
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from app.jobs.states import JobState
 
-class BookingStatus(str, Enum):
-    """Lifecycle states of an asynchronous booking job."""
 
-    QUEUED = "QUEUED"
-    RUNNING = "RUNNING"
-    COMPLETED = "COMPLETED"
-    FAILED = "FAILED"
+# Lifecycle states of a booking job (see app.jobs.states for the transitions):
+# QUEUED, RUNNING, AWAITING_INPUT, AWAITING_APPROVAL, COMPLETED, FAILED, CANCELLED.
+BookingStatus = JobState
 
 
 class BookingSubmittedResponse(BaseModel):
@@ -91,4 +88,14 @@ class BookingStatusResponse(BaseModel):
     errors: list[str] = Field(
         default_factory=list,
         description="Non-fatal error messages accumulated during execution.",
+    )
+    question: Optional[str] = Field(
+        None,
+        description="While AWAITING_INPUT or AWAITING_APPROVAL: what the job is waiting for.",
+    )
+    waiting_step: Optional[str] = Field(
+        None, description="While waiting: the step that will run next."
+    )
+    cancel_requested: bool = Field(
+        False, description="A cancel was requested; a running job stops at the next step."
     )

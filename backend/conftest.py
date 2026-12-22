@@ -86,6 +86,18 @@ def pytest_terminal_summary(terminalreporter):
             terminalreporter.line(f"blocked outbound connection to {address}")
 
 
+@pytest.fixture(autouse=True)
+def job_store():
+    """Every test gets its own empty in-memory job database, never agentforge.db."""
+    from app.jobs.store import JobStore, set_job_store
+
+    store = JobStore("sqlite://")
+    set_job_store(store)
+    yield store
+    set_job_store(None)
+    store.dispose()
+
+
 def pytest_collection_modifyitems(config, items):
     for item in items:
         nodeid = item.nodeid.replace("\\", "/")

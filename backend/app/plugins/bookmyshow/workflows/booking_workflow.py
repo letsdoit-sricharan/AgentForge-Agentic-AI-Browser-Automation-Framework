@@ -39,13 +39,16 @@ from app.plugins.bookmyshow.steps.select_movie import SelectMovieStep
 from app.plugins.bookmyshow.steps.skip_food import SkipFoodStep
 from app.plugins.bookmyshow.steps.contact_details import ContactDetailsStep
 from app.plugins.bookmyshow.steps.verify_booking import VerifyBookingStep
-from app.plugin_framework.safety import block_reason
+from app.plugin_framework.errors import BROWSER_ERRORS
+from app.plugin_framework.safety import block_reason, is_dry_run
 from app.plugin_framework.steps.step_result import StepStatus
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
 from app.plugins.bookmyshow.state.booking_state import (
     ExecutionStatus,
+    booking_state_from_dict,
     ensure_booking_state,
+    load_booking_state,
     save_booking_state,
 )
 from app.agent.llm_monitor import LLMWorkflowMonitor
@@ -70,6 +73,14 @@ _CONSEQUENTIAL_STEP_NAMES = frozenset(
 
 def _is_irreversible(step) -> bool:
     return bool(getattr(step, "irreversible", False)) or step.name in _CONSEQUENTIAL_STEP_NAMES
+
+
+def _page_url(page) -> str | None:
+    try:
+        url = page.url if page is not None else None
+    except (AttributeError, *BROWSER_ERRORS):  # closed or fake page
+        return None
+    return url if isinstance(url, str) else None
 
 
 class BookingWorkflow(Workflow):
@@ -166,6 +177,17 @@ class BookingWorkflow(Workflow):
             request.ticket_count,
         )
 
+        # Resuming a job: restore the state saved at its last checkpoint.
+        # ``job_control`` (app.jobs.runner.JobCheckpointer) is optional; without
+        # it the workflow runs as before, from the first step, with no checkpoints.
+        resume_from = int(context.input_data.get("resume_from") or 0)
+        control = context.input_data.get("job_control")
+        saved_state = context.input_data.get("booking_state")
+        if saved_state and load_booking_state(context) is None:
+            save_booking_state(context, booking_state_from_dict(saved_state))
+        if resume_from:
+            logger.info("Resuming at step %d of %d", resume_from + 1, len(self.steps))
+
         booking_state = ensure_booking_state(context, request)
         booking_state.execution_status = ExecutionStatus.RUNNING
         save_booking_state(context, booking_state)
@@ -176,8 +198,31 @@ class BookingWorkflow(Workflow):
         # before the first irreversible step.
         _MAX_RECOVERY_ATTEMPTS = 2
 
-        for step in self.steps:
-            reason = block_reason(step, context, irreversible=_is_irreversible(step))
+        for index, step in enumerate(self.steps):
+            if index < resume_from:
+                continue
+
+            # Step boundary: a cancel requested while the job ran takes effect here.
+            if control is not None and await control.cancel_requested():
+                save_booking_state(context, booking_state)
+                msg = f"Cancelled before step '{step.name}'."
+                emit(WorkflowEventType.WORKFLOW_CANCELLED, task_name=step.name, message=msg)
+                logger.info("WORKFLOW_CANCELLED | before %s", step.name)
+                return WorkflowResult(
+                    success=False,
+                    message=msg,
+                    data={
+                        "booking_state": booking_state.to_dict(),
+                        "cancelled": True,
+                        "step": step.name,
+                    },
+                )
+
+            irreversible = _is_irreversible(step)
+            reason = block_reason(step, context, irreversible=irreversible)
+            # Blocked only for lack of approval (not a dry run): the job can
+            # wait for one and continue from this step.
+            needs_approval = reason is not None and not is_dry_run(context)
             if reason is not None or booking_state.payment_boundary_reached:
                 reason = reason or "payment boundary already reached"
                 booking_state.payment_boundary_reached = True
@@ -197,9 +242,12 @@ class BookingWorkflow(Workflow):
                         "stopped_before_payment": True,
                         "blocked_step": step.name,
                         "blocked_reason": reason,
+                        "needs_approval": needs_approval,
                     },
                 )
 
+            if control is not None:
+                await control.step_started(index, step.name, irreversible)
             emit(WorkflowEventType.TASK_STARTED, task_name=step.name)
             step_start = time.perf_counter()
             consequential_before = booking_state.consequential_action_taken
@@ -350,6 +398,11 @@ class BookingWorkflow(Workflow):
                 task_name=step.name,
                 message=f"duration: {duration:.2f}s",
             )
+            # Checkpoint: a resumed job continues after this step.
+            if control is not None:
+                await control.step_finished(
+                    index, step.name, booking_state.to_dict(), _page_url(context.page)
+                )
 
         # ── Workflow complete ─────────────────────────────────────────
         total_duration = time.perf_counter() - workflow_start

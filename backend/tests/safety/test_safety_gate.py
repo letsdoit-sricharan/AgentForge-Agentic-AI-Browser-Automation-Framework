@@ -271,10 +271,12 @@ def api(monkeypatch):
 
     calls = []
 
-    async def fake_execute(request_id, booking_input):
-        calls.append((request_id, booking_input))
+    async def fake_run_job(request_id):
+        from app.jobs import get_job_store
 
-    monkeypatch.setattr(bookings, "_execute_booking", fake_execute)
+        calls.append((request_id, get_job_store().get(request_id)))
+
+    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
     with TestClient(app) as client:
         client.calls = calls
         yield client

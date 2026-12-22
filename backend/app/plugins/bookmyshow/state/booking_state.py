@@ -298,6 +298,43 @@ def load_booking_state(context: Any) -> BookingState | None:
     return None
 
 
+def _candidate(data: dict[str, Any]) -> Candidate:
+    return Candidate(**data)
+
+
+def _selection(data: dict[str, Any] | None) -> VerifiedSelection | None:
+    return VerifiedSelection(**data) if data else None
+
+
+def _observation(data: dict[str, Any] | None) -> BookingObservation | None:
+    if not data:
+        return None
+    data = dict(data)
+    data["stage"] = BrowserStage(data["stage"])
+    for key in ("date_candidates", "theatre_candidates", "showtime_candidates", "seat_candidates"):
+        data[key] = [_candidate(c) for c in data.get(key) or []]
+    data["dialogs"] = [DialogObservation(**d) for d in data.get("dialogs") or []]
+    return BookingObservation(**data)
+
+
+def booking_state_from_dict(data: dict[str, Any]) -> BookingState:
+    """Inverse of :meth:`BookingState.to_dict` (used to resume a saved job)."""
+    data = dict(data)
+    constraints = dict(data["constraints"])
+    for key in ("city", "movie", "theatre", "show_time", "seat"):
+        pref = constraints[key]
+        constraints[key] = Preference(value=pref["value"], hardness=Hardness(pref["hardness"]))
+    data["constraints"] = BookingConstraints(**constraints)
+    data["stage"] = BrowserStage(data["stage"])
+    data["execution_status"] = ExecutionStatus(data["execution_status"])
+    data["observation"] = _observation(data.get("observation"))
+    for key in ("selected_date", "selected_theatre", "selected_show"):
+        data[key] = _selection(data.get(key))
+    data["selected_seats"] = [VerifiedSelection(**s) for s in data.get("selected_seats") or []]
+    data["visible_dialogs"] = [DialogObservation(**d) for d in data.get("visible_dialogs") or []]
+    return BookingState(**data)
+
+
 def ensure_booking_state(context: Any, request: Any) -> BookingState:
     existing = load_booking_state(context)
     if existing is not None:

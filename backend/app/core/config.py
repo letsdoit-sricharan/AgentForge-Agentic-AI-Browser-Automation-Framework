@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Database
     # -----------------------------------------------------------------------
     DATABASE_URL: str = "sqlite:///./agentforge.db"
+    # On startup, re-queue jobs a previous process left RUNNING and resume
+    # them from their last checkpoint (they relaunch a browser).
+    JOBS_RESUME_ON_STARTUP: bool = True
 
     # -----------------------------------------------------------------------
     # Auth

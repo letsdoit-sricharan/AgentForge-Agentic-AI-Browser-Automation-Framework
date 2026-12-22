@@ -9,6 +9,12 @@ POST /api/bookings/
 
 GET  /api/bookings/{request_id}
     Query the status of a previously submitted booking job.
+
+POST /api/bookings/{request_id}/approve | /answer | /cancel
+    Approve irreversible steps, answer a question, or cancel the job.
+
+Jobs live in the database (app.jobs): they survive a server restart and
+resume from their last checkpoint.
 """
 
 from __future__ import annotations
@@ -36,7 +42,16 @@ from app.browser_engine.implementations.playwright.playwright_browser import (
     PlaywrightBrowser,
 )
 from app.browser_engine.models.browser_options import BrowserOptions
-from app.plugin_framework.safety import approvals
+from app.jobs.runner import (
+    ExecutionOutcome,
+    JobConflict,
+    JobRunner,
+    answer_job,
+    approve_job,
+    cancel_job,
+    recover_interrupted_jobs,
+)
+from app.jobs.store import Job, get_job_store
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.interfaces.plugin_context import PluginContext
 from app.plugins.manager.plugin_manager import PluginManager
@@ -49,15 +64,6 @@ from app.runtime.events.event_types import WorkflowEventType
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# ---------------------------------------------------------------------------
-# In-process job store
-# In a production system this would be backed by Redis or a database.
-# ---------------------------------------------------------------------------
-_EXECUTION_STATE: dict[str, dict[str, Any]] = {}
-
-# Whether each submitted job is a dry run (fixed at submission time).
-_JOB_DRY_RUN: dict[str, bool] = {}
 
 # ---------------------------------------------------------------------------
 # Shared singleton infrastructure (created once at import time)
@@ -127,18 +133,16 @@ class BookingInput(BaseModel):
 # ---------------------------------------------------------------------------
 # Background task
 # ---------------------------------------------------------------------------
-async def _execute_booking(request_id: str, booking_input: BookingInput) -> None:
+async def _execute_in_browser(job: Job, input_data: dict[str, Any]) -> ExecutionOutcome:
     """
-    Execute the full BookMyShow booking workflow in the background.
+    Run (or resume) the BookMyShow workflow for one job in a fresh browser.
 
-    Updates ``_EXECUTION_STATE[request_id]`` throughout the lifecycle so that
-    ``GET /api/bookings/{request_id}`` can reflect progress.
+    ``input_data`` comes from the job runner (checkpoint, answers, cancel
+    hook). When resuming, the browser first goes back to the page the job was
+    on at its last checkpoint.
     """
-    _EXECUTION_STATE[request_id] = {
-        "status": BookingStatus.RUNNING,
-        "result": None,
-        "errors": [],
-    }
+    booking_input = BookingInput.model_validate(job.input)
+    request_id = job.id
     logger.info("Starting booking job", extra={"request_id": request_id})
 
     adapter = PlaywrightAdapter()
@@ -157,6 +161,14 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
 
         session = await browser.new_session()
         page = await session.new_page()
+        if job.next_step and job.page_url:
+            logger.info(
+                "Resuming job at step %d: restoring %s",
+                job.next_step,
+                job.page_url,
+                extra={"request_id": request_id},
+            )
+            await page.goto(job.page_url)
 
         bms_request = BookingRequest(
             city=booking_input.city,
@@ -171,11 +183,7 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
         orch_req = OrchestratedRequest(
             plugin_name="bookmyshow",
             workflow_name="booking_workflow",
-            input_data={
-                "booking_request": bms_request,
-                "request_id": request_id,
-                "dry_run": booking_input.dry_run,
-            },
+            input_data={**input_data, "booking_request": bms_request},
         )
 
         plugin_context = PluginContext(
@@ -193,30 +201,75 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
             plugin_context=plugin_context,
         )
 
-        final_status = (
-            BookingStatus.COMPLETED if result.success else BookingStatus.FAILED
+        return ExecutionOutcome(
+            success=result.success,
+            output=result.output or {},
+            errors=list(result.errors or []),
         )
-        _EXECUTION_STATE[request_id]["status"] = final_status
-        _EXECUTION_STATE[request_id]["result"] = result.output
-
-        if not result.success:
-            _EXECUTION_STATE[request_id]["errors"] = result.errors
-
-        logger.info(
-            "Booking job finished",
-            extra={"request_id": request_id, "status": final_status},
-        )
-
-    except Exception as exc:
-        logger.exception(
-            "Booking job raised an unhandled exception",
-            extra={"request_id": request_id},
-        )
-        _EXECUTION_STATE[request_id]["status"] = BookingStatus.FAILED
-        _EXECUTION_STATE[request_id]["errors"] = [str(exc)]
-
     finally:
         await browser.close()
+
+
+def _runner() -> JobRunner:
+    return JobRunner(get_job_store(), _execute_in_browser)
+
+
+async def _run_job(request_id: str) -> None:
+    """Background task: run the job until it finishes or has to wait."""
+    job = await _runner().run(request_id)
+    if job is not None:
+        logger.info(
+            "Booking job left in state %s",
+            job.state.value,
+            extra={"request_id": request_id},
+        )
+
+
+# Strong references to jobs resumed at startup (asyncio keeps only weak ones).
+_startup_tasks: set[asyncio.Task] = set()
+
+
+def resume_interrupted_jobs() -> list[str]:
+    """Called once at startup: re-queue interrupted jobs and start them."""
+    job_ids = recover_interrupted_jobs(get_job_store())
+    for job_id in job_ids:
+        task = asyncio.get_running_loop().create_task(_run_job(job_id))
+        _startup_tasks.add(task)
+        task.add_done_callback(_startup_tasks.discard)
+    if job_ids:
+        logger.info("Resuming %d job(s) after restart", len(job_ids))
+    return job_ids
+
+
+def _job_or_404(request_id: str) -> Job:
+    job = get_job_store().get(request_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Booking job '{request_id}' not found.",
+        )
+    return job
+
+
+def _status_response(job: Job) -> BookingStatusResponse:
+    raw_result = job.result
+    result_payload: Optional[WorkflowResultPayload] = None
+    if raw_result:
+        raw_error = raw_result.get("error")
+        result_payload = WorkflowResultPayload(
+            success=raw_result.get("success", False),
+            message=raw_result.get("message", ""),
+            data=raw_result.get("data") or {},
+            error=str(raw_error) if raw_error is not None else None,
+        )
+    return BookingStatusResponse(
+        status=job.state,
+        result=result_payload,
+        errors=job.errors,
+        question=job.question,
+        waiting_step=job.waiting_step,
+        cancel_requested=job.cancel_requested,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -294,8 +347,14 @@ async def submit_booking(
     ``GET /api/bookings/{request_id}`` to track progress.
     """
     request_id = str(uuid4())
-    _JOB_DRY_RUN[request_id] = booking.dry_run
-    background_tasks.add_task(_execute_booking, request_id, booking)
+    get_job_store().create(
+        request_id,
+        input=booking.model_dump(mode="json"),
+        dry_run=booking.dry_run,
+        plugin="bookmyshow",
+        workflow="booking_workflow",
+    )
+    background_tasks.add_task(_run_job, request_id)
     logger.info("Booking request queued", extra={"request_id": request_id})
     return BookingSubmittedResponse(request_id=request_id, status=BookingStatus.QUEUED)
 
@@ -307,27 +366,76 @@ async def submit_booking(
     description=(
         "Records an explicit approval for this job only. Irreversible steps "
         "(contact submission, payment, ticket) run only for a job that was "
-        "submitted with dry_run=false and approved here."
+        "submitted with dry_run=false and approved here. A job waiting in "
+        "AWAITING_APPROVAL resumes from where it stopped."
     ),
     responses={
         404: {"description": "No booking job found with the given request_id."},
-        409: {"description": "The job is a dry run; approval would have no effect."},
+        409: {"description": "The job is a dry run, or already finished."},
     },
 )
-async def approve_booking(request_id: str) -> dict[str, Any]:
-    if request_id not in _JOB_DRY_RUN:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Booking job '{request_id}' not found.",
-        )
-    if _JOB_DRY_RUN[request_id]:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This job is a dry run; it never runs irreversible steps.",
-        )
-    approvals.approve(request_id)
+async def approve_booking(request_id: str, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    _job_or_404(request_id)
+    try:
+        job, start = approve_job(get_job_store(), request_id)
+    except JobConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if start:
+        background_tasks.add_task(_run_job, request_id)
     logger.info("Booking job approved", extra={"request_id": request_id})
-    return {"request_id": request_id, "approved": True}
+    return {"request_id": request_id, "approved": True, "status": job.state.value}
+
+
+class AnswerInput(BaseModel):
+    answer: str = Field(..., min_length=1, description="Answer to the job's question.")
+
+
+@router.post(
+    "/{request_id}/answer",
+    status_code=status.HTTP_200_OK,
+    summary="Answer the question a waiting job asked",
+    responses={
+        404: {"description": "No booking job found with the given request_id."},
+        409: {"description": "The job is not waiting for input."},
+    },
+)
+async def answer_booking(
+    request_id: str, payload: AnswerInput, background_tasks: BackgroundTasks
+) -> dict[str, Any]:
+    _job_or_404(request_id)
+    try:
+        job, start = answer_job(get_job_store(), request_id, payload.answer)
+    except JobConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if start:
+        background_tasks.add_task(_run_job, request_id)
+    return {"request_id": request_id, "status": job.state.value}
+
+
+@router.post(
+    "/{request_id}/cancel",
+    status_code=status.HTTP_200_OK,
+    summary="Cancel a job",
+    description=(
+        "A queued or waiting job is cancelled at once. A running job stops at "
+        "the next step boundary (the current step is allowed to finish)."
+    ),
+    responses={
+        404: {"description": "No booking job found with the given request_id."},
+        409: {"description": "The job has already finished."},
+    },
+)
+async def cancel_booking(request_id: str) -> dict[str, Any]:
+    _job_or_404(request_id)
+    try:
+        job = cancel_job(get_job_store(), request_id)
+    except JobConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "request_id": request_id,
+        "status": job.state.value,
+        "cancel_requested": job.cancel_requested,
+    }
 
 
 @router.get(
@@ -344,33 +452,10 @@ async def get_booking_status(request_id: str) -> BookingStatusResponse:
     """
     Retrieve the current status of a booking job.
 
-    Returns ``QUEUED``, ``RUNNING``, ``COMPLETED``, or ``FAILED``
-    along with the workflow result once the job finishes.
+    Returns the job state (see app.jobs.states), the workflow result once
+    there is one, and the question while the job waits.
     """
-    if request_id not in _EXECUTION_STATE:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Booking job '{request_id}' not found.",
-        )
-
-    state = _EXECUTION_STATE[request_id]
-    raw_result = state.get("result")
-
-    result_payload: Optional[WorkflowResultPayload] = None
-    if raw_result is not None:
-        raw_error = raw_result.get("error")
-        result_payload = WorkflowResultPayload(
-            success=raw_result.get("success", False),
-            message=raw_result.get("message", ""),
-            data=raw_result.get("data", {}),
-            error=str(raw_error) if raw_error is not None else None,
-        )
-
-    return BookingStatusResponse(
-        status=state["status"],
-        result=result_payload,
-        errors=state.get("errors", []),
-    )
+    return _status_response(_job_or_404(request_id))
 
 
 @router.get(
@@ -388,7 +473,9 @@ async def get_booking_events(request_id: str) -> list[dict[str, Any]]:
             WorkflowEventType.TASK_COMPLETED: "completed",
             WorkflowEventType.TASK_FAILED: "failed",
             WorkflowEventType.WORKFLOW_COMPLETED: "completed",
-            WorkflowEventType.WORKFLOW_FAILED: "failed"
+            WorkflowEventType.WORKFLOW_FAILED: "failed",
+            WorkflowEventType.WORKFLOW_NEEDS_INPUT: "waiting",
+            WorkflowEventType.WORKFLOW_CANCELLED: "cancelled",
         }
         status_str = status_map.get(e.event_type, "pending")
         step_name = e.task_name or e.name
@@ -422,7 +509,9 @@ async def get_booking_stream(request_id: str):
                         WorkflowEventType.TASK_COMPLETED: "completed",
                         WorkflowEventType.TASK_FAILED: "failed",
                         WorkflowEventType.WORKFLOW_COMPLETED: "completed",
-                        WorkflowEventType.WORKFLOW_FAILED: "failed"
+                        WorkflowEventType.WORKFLOW_FAILED: "failed",
+                        WorkflowEventType.WORKFLOW_NEEDS_INPUT: "waiting",
+                        WorkflowEventType.WORKFLOW_CANCELLED: "cancelled",
                     }
                     status_str = status_map.get(e.event_type, "pending")
                     step_name = e.task_name or e.name
@@ -439,11 +528,16 @@ async def get_booking_stream(request_id: str):
                     
                 last_index = len(events)
                 last_event = events[-1]
-                if last_event.event_type in (WorkflowEventType.WORKFLOW_COMPLETED, WorkflowEventType.WORKFLOW_FAILED):
+                if last_event.event_type in (
+                    WorkflowEventType.WORKFLOW_COMPLETED,
+                    WorkflowEventType.WORKFLOW_FAILED,
+                    WorkflowEventType.WORKFLOW_NEEDS_INPUT,
+                    WorkflowEventType.WORKFLOW_CANCELLED,
+                ):
                     break
             
-            state = _EXECUTION_STATE.get(request_id)
-            if state and state["status"] in (BookingStatus.COMPLETED, BookingStatus.FAILED):
+            job = get_job_store().get(request_id)
+            if job is not None and (job.state.is_final or job.state.is_waiting):
                 if len(events) == last_index:
                     break
                     
