@@ -13,12 +13,10 @@ pydantic = ">=2.0.0"
 pydantic-settings = ">=2.0.0"
 sqlalchemy = ">=2.0.0"
 psycopg2-binary = ">=2.9.0"
-langgraph = ">=0.0.1"
-langchain = ">=0.3.0"
 playwright = ">=1.35.0"
-httpx = ">=0.24.0"
 python-dotenv = ">=1.0.0"
 loguru = ">=0.7.0"
+openai = ">=1.0.0"
 python-jose = {extras = ["cryptography"], version = ">=3.3.0"}
 passlib = {extras = ["bcrypt"], version = ">=1.7.4"}
 python-multipart = ">=0.0.6"
@@ -28,6 +26,8 @@ cookiecutter = ">=2.5.0"
 [tool.poetry.group.dev.dependencies]
 pytest = ">=7.3.0"
 pytest-asyncio = ">=0.23.0"
+httpx = ">=0.24.0"
+ruff = ">=0.5.0"
 
 [build-system]
 requires = ["poetry-core"]
@@ -35,6 +35,8 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["app", "tests"]
+addopts = "-p no:cacheprovider"
 
 [tool.black]
 line-length = 88
@@ -43,7 +45,10 @@ target-version = ['py310']
 [tool.ruff]
 line-length = 88
 target-version = "py310"
+extend-exclude = ["templates"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = ["E501"]
+# Baseline (plan M0): real errors only -- syntax, undefined names, unused
+# imports, bad escapes. Style rules (I, W29x, E7) and F841 are tightened in M3.
+select = ["E9", "F", "W605"]
+ignore = ["F841"]

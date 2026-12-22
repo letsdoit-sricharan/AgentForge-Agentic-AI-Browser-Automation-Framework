@@ -158,22 +158,17 @@ class ExecutionOrchestrator:
                 except RecoverableError as e:
                     self._logger.warning(f"Recoverable error on attempt {attempt}/{max_retries}: {e}")
                     metrics.increment("orchestrator.execute.retry")
-                    if attempt == max_retries:
+                    if (
+                        attempt == max_retries
+                        or workflow_context.state.get("consequential_action_taken")
+                        or workflow_context.state.get("payment_boundary_reached")
+                    ):
                         raise e
                     import asyncio
                     await asyncio.sleep(2 ** attempt) # Exponential backoff
 
-            # Determine success from workflow_result if possible
-            workflow_success = True
-            errors = []
-            if hasattr(workflow_result, "success"):
-                workflow_success = getattr(workflow_result, "success")
-                if not workflow_success and hasattr(workflow_result, "message"):
-                    errors.append(getattr(workflow_result, "message"))
-            elif isinstance(workflow_result, dict) and "success" in workflow_result:
-                workflow_success = workflow_result["success"]
-                if not workflow_success and "message" in workflow_result:
-                    errors.append(workflow_result["message"])
+            # Determine success and errors from workflow_result consistently
+            workflow_success, errors = self._interpret_workflow_result(workflow_result)
 
             # Build result
             completed_at = datetime.utcnow()
@@ -194,10 +189,16 @@ class ExecutionOrchestrator:
                 },
             )
 
-            self._logger.info(
-                f"Successfully executed request {request.request_id} "
-                f"in {execution_time:.2f}s"
-            )
+            if workflow_success:
+                self._logger.info(
+                    f"Successfully executed request {request.request_id} "
+                    f"in {execution_time:.2f}s"
+                )
+            else:
+                self._logger.warning(
+                    f"Workflow finished with failure for request {request.request_id} "
+                    f"in {execution_time:.2f}s: {errors}"
+                )
 
             return result
 
@@ -243,14 +244,15 @@ class ExecutionOrchestrator:
             # Failure Diagnostics
             try:
                 import time
-                from pathlib import Path
 
                 from app.browser_engine.models.screenshot_options import (
                     ImageType,
                     ScreenshotOptions,
                 )
 
-                diag_dir = Path("diagnostics")
+                from app.core.artifacts import artifact_path
+
+                diag_dir = artifact_path("diagnostics")
                 diag_dir.mkdir(exist_ok=True)
                 timestamp = int(time.time())
 
@@ -398,6 +400,51 @@ class ExecutionOrchestrator:
         result = await workflow.execute(workflow_context)
         return result
 
+    def _interpret_workflow_result(
+        self,
+        workflow_result: Any,
+    ) -> tuple[bool, list[str]]:
+        """Interpret success/failure and error messages from any workflow result."""
+        if workflow_result is None:
+            return False, ["Workflow returned no result."]
+
+        errors: list[str] = []
+        if hasattr(workflow_result, "success"):
+            success = bool(getattr(workflow_result, "success"))
+            if not success:
+                msg = getattr(workflow_result, "message", None)
+                err = getattr(workflow_result, "error", None)
+                if msg:
+                    errors.append(str(msg))
+                if err and str(err) not in errors:
+                    errors.append(str(err))
+                if not errors:
+                    errors.append("Workflow failed without an error message.")
+            return success, errors
+
+        if isinstance(workflow_result, dict):
+            if "success" in workflow_result:
+                success = bool(workflow_result["success"])
+            elif "status" in workflow_result:
+                status_val = str(workflow_result["status"]).strip().lower()
+                success = status_val in {"success", "completed", "ok", "passed"}
+            else:
+                success = True
+
+            if not success:
+                raw_errors = workflow_result.get("errors")
+                if isinstance(raw_errors, list):
+                    errors.extend(str(item) for item in raw_errors if item)
+                for key in ("message", "error"):
+                    val = workflow_result.get(key)
+                    if val and str(val) not in errors:
+                        errors.append(str(val))
+                if not errors:
+                    errors.append("Workflow failed without an error message.")
+            return success, errors
+
+        return True, []
+
     def _extract_output(
         self,
         workflow_result,
@@ -416,11 +463,17 @@ class ExecutionOrchestrator:
             return {}
 
         if isinstance(workflow_result, dict):
-            return workflow_result
+            out = dict(workflow_result)
+            if out.get("error") is not None:
+                out["error"] = str(out["error"])
+            return out
 
         # Check if it's a dataclass or object with attributes
         if hasattr(workflow_result, "__dict__"):
-            return workflow_result.__dict__
+            out = dict(workflow_result.__dict__)
+            if out.get("error") is not None:
+                out["error"] = str(out["error"])
+            return out
 
         # Wrap primitive types
         return {"result": workflow_result}

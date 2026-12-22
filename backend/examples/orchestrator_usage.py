@@ -73,11 +73,11 @@ async def basic_execution_example():
 
     # 8. Handle result
     if result.success:
-        print(f"\n✅ Success!")
+        print("\n✅ Success!")
         print(f"   Execution time: {result.execution_time:.2f}s")
         print(f"   Output: {result.output}")
     else:
-        print(f"\n❌ Failed!")
+        print("\n❌ Failed!")
         print(f"   Errors: {result.errors}")
 
     # 9. Cleanup

@@ -40,5 +40,13 @@ class BookingRequest:
     ticket_count: int = 1
     
     email: str | None = None
-    
+
     phone: str | None = None
+
+    theatre_hardness: str | None = None
+
+    time_hardness: str | None = None
+
+    seat_hardness: str | None = None
+
+    decision_policy_mode: str | None = None

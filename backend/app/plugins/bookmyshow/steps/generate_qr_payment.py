@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
-from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.pages.payment_page import PaymentPage

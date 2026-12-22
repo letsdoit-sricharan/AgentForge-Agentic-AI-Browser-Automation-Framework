@@ -16,6 +16,11 @@ from __future__ import annotations
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.pages.movie_page import MoviePage
+from app.plugins.bookmyshow.state.booking_state import (
+    BrowserStage,
+    ensure_booking_state,
+    save_booking_state,
+)
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 
 
@@ -38,11 +43,16 @@ class SelectMovieStep(BaseBookMyShowStep):
     ) -> None:
 
         request: BookingRequest = context.input_data["booking_request"]
+        state = ensure_booking_state(context, request)
 
         page = MoviePage(context)
 
         # If already on the movie page from SearchMovieStep, verify and return
         if await page.verify_movie_page(request.movie):
+            state.observed_movie = request.movie
+            state.stage = BrowserStage.MOVIE_DETAILS
+            state.last_verified_action = "select_movie"
+            save_booking_state(context, state)
             return
 
         await page.select_movie(request.movie)
@@ -51,4 +61,9 @@ class SelectMovieStep(BaseBookMyShowStep):
             raise RuntimeError(
                 f"Unable to navigate to movie page for '{request.movie}'."
             )
+
+        state.observed_movie = request.movie
+        state.stage = BrowserStage.MOVIE_DETAILS
+        state.last_verified_action = "select_movie"
+        save_booking_state(context, state)
 

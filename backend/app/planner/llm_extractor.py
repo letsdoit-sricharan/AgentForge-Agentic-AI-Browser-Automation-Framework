@@ -8,15 +8,25 @@ Supports AsyncOpenAI with automatic fallback handling.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
-from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date, timedelta
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
-from openai import AsyncOpenAI
-from openai import RateLimitError, APIConnectionError, AuthenticationError
+try:
+    from openai import APIConnectionError, AsyncOpenAI, AuthenticationError, RateLimitError
+except ImportError:  # pragma: no cover - optional when running offline/mocked
+    AsyncOpenAI = None  # type: ignore[assignment,misc]
+
+    class RateLimitError(Exception):
+        pass
+
+    class APIConnectionError(Exception):
+        pass
+
+    class AuthenticationError(Exception):
+        pass
 
 from app.core.config import settings
 from app.planner.interfaces import IntentRecognizer, ParameterExtractor
@@ -84,6 +94,8 @@ class LLMBookingExtractor(IntentRecognizer, ParameterExtractor):
     def _get_client(self) -> AsyncOpenAI:
         if self._client is not None:
             return self._client
+        if AsyncOpenAI is None:
+            raise ImportError("The 'openai' package is required for live LLM extraction calls.")
         if not self.api_key:
             raise ValueError(
                 "OPENAI_API_KEY is not configured. Please set OPENAI_API_KEY in backend/.env"
@@ -182,9 +194,9 @@ class LLMBookingExtractor(IntentRecognizer, ParameterExtractor):
                     show_date = ref + timedelta(days=diff)
                     break
 
-        # 3. Common Indian Cities
+        # 3. Common Indian Cities (never invent a city when omitted)
         known_cities = ["mumbai", "delhi", "bengaluru", "bangalore", "chennai", "hyderabad", "pune", "kolkata", "ahmedabad", "chandigarh", "kochi", "jaipur"]
-        city = "Mumbai"
+        city = ""
         for c in known_cities:
             if c in p_lower:
                 city = "Bengaluru" if c == "bangalore" else c.title()
@@ -197,27 +209,23 @@ class LLMBookingExtractor(IntentRecognizer, ParameterExtractor):
                 theatre = chain.upper() if len(chain) <= 4 else chain.title()
                 break
 
-        # 5. Preferred Time
+        # 5. Preferred Time (keep coarse window label instead of inventing an exact clock time)
         time_match = re.search(r"(\d{1,2}(?::\d{2})?\s*(?:am|pm))", p_lower)
         pref_time = time_match.group(1).upper() if time_match else None
         if not pref_time:
-            if "evening" in p_lower or "night" in p_lower:
-                pref_time = "07:30 PM"
-            elif "morning" in p_lower:
-                pref_time = "10:30 AM"
-            elif "afternoon" in p_lower:
-                pref_time = "02:30 PM"
+            for window in ("evening", "night", "morning", "afternoon"):
+                if window in p_lower:
+                    pref_time = window
+                    break
 
-        # 6. Movie extraction (best effort from prompt)
-        # Look for patterns like "for <movie> in" or "movie <movie>"
-        movie = "Deadpool & Wolverine"
+        # 6. Movie extraction (best effort from prompt; never invent a title)
+        movie = ""
         movie_match = re.search(r"(?:for|movie|watch)\s+([a-zA-Z0-9\s:&'-]+?)\s+(?:in|at|on|tomorrow|today|this|\d)", prompt, re.IGNORECASE)
         if movie_match:
             movie = movie_match.group(1).strip()
         else:
-            # Fallback: remove stop words
             clean = re.sub(r"\b(book|tickets?|seats?|in|at|on|for|the|please)\b", "", prompt, flags=re.IGNORECASE).strip()
-            if clean:
+            if clean and not clean.isdigit():
                 movie = clean[:30].strip()
 
         return ExtractedBookingData(
@@ -226,7 +234,7 @@ class LLMBookingExtractor(IntentRecognizer, ParameterExtractor):
             show_date=show_date.isoformat(),
             preferred_time=pref_time,
             preferred_theatre=theatre,
-            seat_preference="any",
+            seat_preference=None,
             ticket_count=ticket_count,
             intent="BOOK_TICKET",
             confidence=0.85,

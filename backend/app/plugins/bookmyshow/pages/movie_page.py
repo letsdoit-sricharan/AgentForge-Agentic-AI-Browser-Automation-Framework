@@ -20,9 +20,10 @@ import asyncio
 import logging
 import re
 
-from app.actions.element import ClickAction, FillAction
+from app.actions.element import FillAction
 from app.browser_engine.models.load_state import LoadState
 from app.plugin_framework.pages import BasePage
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +93,8 @@ class MoviePage(BasePage):
         input_visible = await self._wait_for_visible_input(timeout_sec=10.0)
         if not input_visible:
             from app.browser_engine.models.screenshot_options import ScreenshotOptions
-            from pathlib import Path
             await self.page.screenshot(
-                ScreenshotOptions(path=Path("failure_search_modal_not_open.png"), full_page=True)
+                ScreenshotOptions(path=artifact_path("failure_search_modal_not_open.png"), full_page=True)
             )
             raise RuntimeError(
                 "Search modal did not open after clicking the trigger. "
@@ -232,7 +232,7 @@ class MoviePage(BasePage):
 
                 // Normalize function to replace non-alphanumeric with spaces
                 const normalize = (s) => {
-                    return (s || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
+                    return (s || '').toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\\s+/g, ' ').trim();
                 };
 
                 const normTarget = normalize(targetTitle);

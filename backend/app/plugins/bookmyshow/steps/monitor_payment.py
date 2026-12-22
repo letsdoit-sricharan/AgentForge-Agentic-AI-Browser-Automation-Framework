@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import asyncio
 
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep

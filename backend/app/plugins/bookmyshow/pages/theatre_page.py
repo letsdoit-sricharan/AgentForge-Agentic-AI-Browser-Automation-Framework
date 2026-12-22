@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 from app.actions.element import ClickAction
 from app.plugin_framework.pages import BasePage
@@ -147,7 +146,9 @@ class TheatrePage(BasePage):
                 clicked = True
 
         if not clicked:
-            logger.warning("date selection: could not find date %s/%s", show_date, norm_date)
+            raise RuntimeError(
+                f"Requested show date '{show_date}' ({norm_date}) was not found on the page."
+            )
 
         # Wait for theatre list to reflect the selected date
         # (either count changes or page URL updates)
@@ -258,12 +259,8 @@ class TheatrePage(BasePage):
                 logger.debug("found theatre match: '%s' for '%s'", t, theatre_name)
                 return t
 
-        # No match — return first available
-        logger.debug(
-            "theatre '%s' not found, falling back to first: '%s'",
-            theatre_name, theatres[0],
-        )
-        return theatres[0]
+        logger.debug("theatre '%s' was not in the observed listing", theatre_name)
+        return None
 
     async def select_theatre(self, theatre_name: str | None = None) -> None:
         """
@@ -314,37 +311,24 @@ class TheatrePage(BasePage):
                 const btns = Array.from(document.querySelectorAll(
                     'div[role="button"], button, a[role="button"], a[href*="buytickets"]'
                 ));
-                let fallbackBtn = null;
+                if (!targetTime) return { found: false, method: 'NO_TARGET' };
 
                 for (let b of btns) {
                     if (b.getAttribute('aria-disabled') === 'true' || b.disabled) continue;
 
                     const text  = (b.innerText || '').trim().toUpperCase();
                     const label = (b.getAttribute('aria-label') || '').toUpperCase();
+                    const norm = String(targetTime).toUpperCase().trim();
+                    if (!norm) return { found: false, method: 'NO_TARGET' };
 
-                    if (/\\b\\d{1,2}:\\d{2}\\b/.test(text) || /\\b\\d{1,2}:\\d{2}\\b/.test(label)) {
-                        if (!fallbackBtn) fallbackBtn = b;
-
-                        if (targetTime) {
-                            const norm = targetTime.toUpperCase().trim();
-                            if (text.includes(norm) || label.includes(norm)) {
-                                b.setAttribute('data-forge-target', 'true');
-                                return { found: true, method: 'EXACT', text: text || label };
-                            }
-                        }
+                    if ((/\\b\\d{1,2}:\\d{2}\\b/.test(text) || /\\b\\d{1,2}:\\d{2}\\b/.test(label))
+                        && (text.includes(norm) || label.includes(norm))) {
+                        b.setAttribute('data-forge-target', 'true');
+                        return { found: true, method: 'EXACT', text: text || label };
                     }
                 }
 
-                if (fallbackBtn) {
-                    fallbackBtn.setAttribute('data-forge-target', 'true');
-                    return {
-                        found: true,
-                        method: 'FALLBACK',
-                        text: fallbackBtn.innerText || fallbackBtn.getAttribute('aria-label'),
-                    };
-                }
-
-                return { found: false };
+                return { found: false, method: 'NOT_FOUND' };
             }
             """,
             {"targetTime": show_time},
@@ -398,11 +382,7 @@ class TheatrePage(BasePage):
                             return { action: 'CLICKED', label: label };
                         }
                     }
-                    // Click first available showtime
-                    btns[0].dispatchEvent(
-                        new MouseEvent('click', { bubbles: true, cancelable: true, view: window })
-                    );
-                    return { action: 'CLICKED_FALLBACK', label: btns[0].getAttribute('aria-label') };
+                    return { action: 'NOT_FOUND' };
                 }
                 """,
                 {"targetTime": show_time},

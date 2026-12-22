@@ -15,17 +15,22 @@ Does NOT:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
-from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
+from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
+from app.plugins.bookmyshow.selection.policy import SelectionStatus, select_theatre
+from app.plugins.bookmyshow.state.booking_state import (
+    ExecutionStatus,
+    VerifiedSelection,
+    ensure_booking_state,
+    save_booking_state,
+)
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_THEATRE = "PVR"
 
 
 class ChooseTheatreStep(BaseBookMyShowStep):
@@ -43,32 +48,38 @@ class ChooseTheatreStep(BaseBookMyShowStep):
 
     async def perform(self, context: WorkflowContext) -> None:
         request: BookingRequest = context.input_data["booking_request"]
-        preferred = request.preferred_theatre or _DEFAULT_THEATRE
+        state = ensure_booking_state(context, request)
+        preferred = state.constraints.theatre.value
+        logger.info(
+            "  [choose_theatre] preference: %s",
+            preferred if preferred else "unspecified",
+        )
 
-        logger.info("  [choose_theatre] locating theatre: '%s'", preferred)
+        observation = await BookMyShowObserver().collect(context.page)
+        state.apply_observation(observation)
+        decision = select_theatre(observation, state.constraints)
+        if decision.status != SelectionStatus.SELECTED or decision.candidate is None:
+            state.execution_status = ExecutionStatus.BLOCKED
+            state.failure = decision.reason
+            save_booking_state(context, state)
+            raise RuntimeError(decision.reason)
 
-        page = TheatrePage(context)
-        await page.wait_for_theatres()
-
-        found = await page.find_theatre(preferred)
-        await page.select_theatre(found or preferred)
-
-        # Log result
-        if found:
-            logger.info(
-                "  [choose_theatre] theatre resolved: '%s' (requested: '%s')",
-                found,
-                preferred,
-            )
-        else:
-            logger.info(
-                "  [choose_theatre] theatre '%s' not in listing, first available will be used",
-                preferred,
-            )
+        chosen = decision.candidate
+        state.selected_theatre = VerifiedSelection(
+            candidate_id=chosen.candidate_id,
+            snapshot_id=chosen.snapshot_id,
+            label=chosen.label,
+            kind="theatre",
+            verified=True,
+        )
+        state.last_verified_action = "select_theatre"
+        state.failure = None
+        save_booking_state(context, state)
+        logger.info("  [choose_theatre] observed theatre: '%s'", chosen.label)
 
         try:
             await context.page.screenshot(
-                ScreenshotOptions(path=Path("step_choose_theatre.png"))
+                ScreenshotOptions(path=artifact_path("step_choose_theatre.png"))
             )
         except Exception:
             pass

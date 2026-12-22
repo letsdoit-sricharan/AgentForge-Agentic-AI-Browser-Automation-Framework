@@ -172,7 +172,7 @@ class PaymentPage(BasePage):
                 const text = (el.innerText || el.textContent || '').trim();
                 
                 // Match amount (e.g. ₹ 500, Rs. 500, 500)
-                const amtMatch = text.match(/(?:₹|rs\.?|inr)\\s*([0-9,]+\\.?[0-9]*)/i);
+                const amtMatch = text.match(/(?:₹|rs\\.?|inr)\\s*([0-9,]+\\.?[0-9]*)/i);
                 if (amtMatch && !amount) {
                     amount = parseFloat(amtMatch[1].replace(/,/g, ''));
                 }

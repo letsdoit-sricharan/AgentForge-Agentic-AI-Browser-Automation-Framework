@@ -16,16 +16,22 @@ Does NOT:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
+from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
 from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
+from app.plugins.bookmyshow.selection.policy import SelectionStatus, select_showtime
+from app.plugins.bookmyshow.selection.selector import ShowtimeSelector
+from app.plugins.bookmyshow.state.booking_state import (
+    ExecutionStatus,
+    ensure_booking_state,
+    save_booking_state,
+)
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_TIME = "07:30 PM"
 
 
 class ChooseShowStep(BaseBookMyShowStep):
@@ -43,42 +49,48 @@ class ChooseShowStep(BaseBookMyShowStep):
 
     async def perform(self, context: WorkflowContext) -> None:
         request = context.input_data.get("booking_request")
-        show_time = getattr(request, "preferred_time", None) or _DEFAULT_TIME
-        theatre   = getattr(request, "preferred_theatre", None)
+        state = ensure_booking_state(context, request)
+        show_time = state.constraints.show_time.value
+        theatre = state.constraints.theatre.value
+        logger.info(
+            "  [choose_show] preferences time=%s theatre=%s",
+            show_time if show_time else "unspecified",
+            theatre if theatre else "unspecified",
+        )
 
-        logger.info("  [choose_show] selecting showtime: '%s'", show_time)
+        observer = BookMyShowObserver()
+        observation = await observer.collect(context.page)
+        state.apply_observation(observation)
+        decision = select_showtime(observation, state.constraints)
+        if decision.status != SelectionStatus.SELECTED:
+            state.execution_status = ExecutionStatus.BLOCKED
+            state.failure = decision.reason
+            save_booking_state(context, state)
+            raise RuntimeError(decision.reason)
 
-        page = TheatrePage(context)
+        outcome = await ShowtimeSelector(observer).select(
+            context.page,
+            state,
+            decision,
+            context=context,
+        )
+        save_booking_state(context, state)
+        if outcome.status != SelectionStatus.SELECTED or state.selected_show is None:
+            state.execution_status = ExecutionStatus.FAILED
+            save_booking_state(context, state)
+            raise RuntimeError(outcome.reason)
 
-        # First attempt
-        await page.select_show(show_time, theatre)
-        success = await page.verify_show_selected()
-
-        # Retry with first available showtime if first attempt fails
-        if not success:
-            logger.warning(
-                "  [choose_show] '%s' not confirmed, retrying with first available showtime",
-                show_time,
-            )
-            # Re-select using fallback (no targetTime → first available)
-            await page.select_show("", theatre)
-            success = await page.verify_show_selected()
-
-        if not success:
-            url = context.page.url
-            raise RuntimeError(
-                f"Showtime selection verification failed after retry. "
-                f"Did not navigate to seat layout or terms page. URL: {url}"
-            )
+        if not state.selected_show.verified:
+            raise RuntimeError("Showtime selection was not independently verified.")
 
         try:
             await context.page.screenshot(
-                ScreenshotOptions(path=Path("step_choose_show.png"))
+                ScreenshotOptions(path=artifact_path("step_choose_show.png"))
             )
         except Exception:
             pass
 
         # Accept terms if present
-        await page.accept_terms()
+        await TheatrePage(context).accept_terms()
 
         logger.info("  [choose_show] show confirmed, URL: %s", context.page.url)

@@ -1,5 +1,7 @@
 # AgentForge
 
+[![CI](https://github.com/letsdoit-sricharan/AgentForge-Agentic-AI-Browser-Automation-Framework/actions/workflows/ci.yml/badge.svg)](https://github.com/letsdoit-sricharan/AgentForge-Agentic-AI-Browser-Automation-Framework/actions/workflows/ci.yml)
+
 AgentForge is a production-grade Agentic AI Automation Framework capable of understanding natural language, planning complex workflows, and autonomously interacting with websites through browser automation.
 
 ## Project Structure

@@ -12,7 +12,7 @@ from app.actions.element.right_click import RightClickAction
 
 class DummyLocator:
 
-    async def click(self):
+    async def click(self, **kwargs):
         print("Click")
 
     async def double_click(self):
@@ -29,7 +29,7 @@ class DummyPage:
     pass
 
 
-async def run_test():
+async def test_run():
 
     print("\n==============================")
     print(" Mouse Element Actions Test ")
@@ -53,4 +53,4 @@ async def run_test():
 
 
 if __name__ == "__main__":
-    asyncio.run(run_test())
+    asyncio.run(test_run())

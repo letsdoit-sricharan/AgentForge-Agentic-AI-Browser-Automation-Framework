@@ -1,0 +1,75 @@
+# Backend CI: lint + every offline test, with a real headless Chromium.
+# Uses no secrets. The test suite's network guard (backend/conftest.py)
+# fails the run if any test tries to reach the internet.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 = the minimum the app accepts; 3.13 = the dev venv version.
+        python: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      OPENAI_API_KEY: ""
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      # Same layout as local development, so scripts/check.sh runs unchanged.
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements-dev.txt
+
+      - name: Get Playwright version
+        id: pw
+        run: echo "version=$(.venv/bin/python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium
+        run: .venv/bin/python -m playwright install --with-deps chromium
+
+      - name: Lint and test
+        run: bash scripts/check.sh -p no:warnings -rs
+
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-py${{ matrix.python }}
+          path: backend/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

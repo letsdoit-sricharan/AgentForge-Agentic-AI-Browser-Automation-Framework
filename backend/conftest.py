@@ -1,0 +1,98 @@
+"""Suite-wide pytest configuration.
+
+KNOWN_FAILURES lists tests that fail because of real, already-reported bugs
+that a later plan module (docs/PLAN.md) will fix. They are marked
+``xfail(strict=True)``: the suite stays green while the bug exists, and the
+moment the fix lands the test XPASSes, strict mode turns that into a failure,
+and the entry must be deleted from this list.
+"""
+
+import os
+import socket
+
+import pytest
+
+KNOWN_FAILURES = {
+    "app/plugins/bookmyshow/tests/test_phase1_foundation.py::"
+    "test_unavailable_preferred_theatre_is_rejected_without_substitution": (
+        "M7: selection returns 'ambiguous' instead of 'unavailable'"
+    ),
+    "app/plugins/bookmyshow/tests/test_phase1_foundation.py::"
+    "test_sold_out_show_is_rejected_without_substitution": (
+        "M7: selection returns 'selected' for a sold-out show"
+    ),
+    "tests/functional/test_functional.py::TestPluginAndWorkflow::"
+    "test_workflow_stops_before_payment_as_documented": (
+        "M2: BookingWorkflow registers payment/ticket steps against the live site"
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# Network guard: tests must never reach the internet (live sites, paid APIs).
+# Every outbound socket connection from this Python process to a non-loopback
+# address is refused. Because the code under test often swallows exceptions,
+# each attempt is also recorded and the whole run is failed at the end.
+# Browser processes launched by Playwright are separate processes and are not
+# covered: browser tests must only open local files.
+# Opt out locally with AGENTFORGE_ALLOW_NETWORK=1 (never in CI).
+# ---------------------------------------------------------------------------
+_LOOPBACK = {"127.0.0.1", "::1", "localhost", "0.0.0.0"}
+_blocked_connections: list[str] = []
+
+
+class NetworkBlockedError(OSError):
+    pass
+
+
+def _is_loopback(address) -> bool:
+    if not isinstance(address, tuple):  # AF_UNIX path or similar
+        return True
+    host = str(address[0])
+    return host in _LOOPBACK or host.startswith("127.")
+
+
+def _install_network_guard() -> None:
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def check(address) -> None:
+        if not _is_loopback(address):
+            _blocked_connections.append(repr(address))
+            raise NetworkBlockedError(f"Network access blocked in tests: {address!r}")
+
+    def guarded_connect(self, address):
+        check(address)
+        return original_connect(self, address)
+
+    def guarded_connect_ex(self, address):
+        check(address)
+        return original_connect_ex(self, address)
+
+    socket.socket.connect = guarded_connect
+    socket.socket.connect_ex = guarded_connect_ex
+
+
+def pytest_configure(config):
+    if os.environ.get("AGENTFORGE_ALLOW_NETWORK") != "1":
+        _install_network_guard()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _blocked_connections:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _blocked_connections:
+        terminalreporter.section("network guard", red=True)
+        for address in _blocked_connections:
+            terminalreporter.line(f"blocked outbound connection to {address}")
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        nodeid = item.nodeid.replace("\\", "/")
+        reason = KNOWN_FAILURES.get(nodeid)
+        if reason:
+            item.add_marker(pytest.mark.xfail(reason=reason, strict=True))

@@ -80,3 +80,6 @@ class WorkflowEventType(str, Enum):
     STEP_RECOVERY_ATTEMPTED = "workflow.step.recovery_attempted"
     STEP_RECOVERY_SUCCEEDED = "workflow.step.recovery_succeeded"
     STEP_RECOVERY_FAILED    = "workflow.step.recovery_failed"
+
+    # ── LLM Decision events ───────────────────────────────────────────────
+    DECISION_RECORDED = "workflow.decision.recorded"

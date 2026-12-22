@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import json
 import logging
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
 
-from openai import AsyncOpenAI, RateLimitError
+try:
+    from openai import AsyncOpenAI, RateLimitError
+except ImportError:  # pragma: no cover - optional when running offline/mocked
+    AsyncOpenAI = None  # type: ignore[assignment,misc]
 
-from app.agent.interfaces import StateEvaluator, Replanner
+    class RateLimitError(Exception):
+        pass
+
+from app.agent.interfaces import StateEvaluator
 from app.agent.models import AgentSession, EvaluationAction, EvaluationResult, Observation
 from app.core.config import settings
 
@@ -65,6 +70,8 @@ class LLMWorkflowMonitor(StateEvaluator):
     def _get_client(self) -> AsyncOpenAI:
         if self._client is not None:
             return self._client
+        if AsyncOpenAI is None:
+            raise ImportError("The 'openai' package is required for live LLM recovery calls.")
         if not self.api_key:
             raise ValueError("OPENAI_API_KEY is not configured.")
         return AsyncOpenAI(api_key=self.api_key)
@@ -290,6 +297,25 @@ class LLMWorkflowMonitor(StateEvaluator):
         if action.action in ("DISMISS_MODAL", "CLICK_ELEMENT"):
             target = (action.target_text_or_selector or "").strip()
             if not target:
+                return False
+            lowered = target.lower()
+            forbidden_tokens = (
+                "pay",
+                "payment",
+                "upi",
+                "qr",
+                "checkout",
+                "submit",
+                "proceed",
+                "confirm booking",
+                "phonepe",
+                "gpay",
+            )
+            if any(tok in lowered for tok in forbidden_tokens):
+                logger.warning(
+                    "Refused recovery target '%s' because it crosses the payment/checkout boundary.",
+                    target,
+                )
                 return False
 
             logger.info("Executing recovery click on target: '%s'", target)

@@ -10,7 +10,6 @@ This example shows how all layers work together:
 
 import asyncio
 import logging
-from typing import Any
 
 # Configure logging
 logging.basicConfig(
@@ -34,7 +33,6 @@ async def complete_orchestration_example():
     # ========================================================================
     print("\n[1/7] Setting up Browser Engine...")
     
-    from app.browser_engine.factory.browser_factory import BrowserFactory
     from app.browser_engine.managers.browser_manager import BrowserManager
     from app.browser_engine.models.browser_options import BrowserOptions
     options = BrowserOptions(headless=False)

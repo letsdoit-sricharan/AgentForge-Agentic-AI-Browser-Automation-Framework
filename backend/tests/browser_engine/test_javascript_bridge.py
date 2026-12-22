@@ -7,7 +7,7 @@ from app.browser_engine.javascript.exceptions import (
     JavaScriptTimeoutError,
 )
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 

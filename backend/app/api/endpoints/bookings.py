@@ -311,11 +311,12 @@ async def get_booking_status(request_id: str) -> BookingStatusResponse:
 
     result_payload: Optional[WorkflowResultPayload] = None
     if raw_result is not None:
+        raw_error = raw_result.get("error")
         result_payload = WorkflowResultPayload(
             success=raw_result.get("success", False),
             message=raw_result.get("message", ""),
             data=raw_result.get("data", {}),
-            error=raw_result.get("error"),
+            error=str(raw_error) if raw_error is not None else None,
         )
 
     return BookingStatusResponse(

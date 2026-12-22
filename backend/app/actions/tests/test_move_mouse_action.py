@@ -17,7 +17,7 @@ class DummyPage:
         print(f"Mouse moved to ({x}, {y})")
 
 
-async def run_test():
+async def test_run():
 
     print("\n==============================")
     print(" Move Mouse Action Test ")
@@ -38,4 +38,4 @@ async def run_test():
 
 
 if __name__ == "__main__":
-    asyncio.run(run_test())
+    asyncio.run(test_run())

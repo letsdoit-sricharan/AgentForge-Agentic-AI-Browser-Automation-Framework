@@ -19,13 +19,13 @@ Does NOT:
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.pages.payment_page import PaymentPage
 from app.plugins.bookmyshow.pages.seat_page import SeatPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.core.artifacts import artifact_path
 
 
 class InitiatePaymentStep(BaseBookMyShowStep):
@@ -58,7 +58,7 @@ class InitiatePaymentStep(BaseBookMyShowStep):
         await payment_page.dismiss_add_ons()
 
         try:
-            await context.page.screenshot(ScreenshotOptions(path=Path("15_proceed_clicked.png")))
+            await context.page.screenshot(ScreenshotOptions(path=artifact_path("15_proceed_clicked.png")))
         except Exception:
             pass
 
@@ -69,7 +69,7 @@ class InitiatePaymentStep(BaseBookMyShowStep):
         payment_ready = await payment_page.wait_for_payment_page(timeout_sec=15)
         
         try:
-            await context.page.screenshot(ScreenshotOptions(path=Path("16_payment_page.png")))
+            await context.page.screenshot(ScreenshotOptions(path=artifact_path("16_payment_page.png")))
         except Exception:
             pass
 
@@ -85,7 +85,7 @@ class InitiatePaymentStep(BaseBookMyShowStep):
         context.input_data["payment_methods"] = methods
 
         try:
-            await context.page.screenshot(ScreenshotOptions(path=Path("17_booking_summary.png")))
+            await context.page.screenshot(ScreenshotOptions(path=artifact_path("17_booking_summary.png")))
         except Exception:
             pass
 

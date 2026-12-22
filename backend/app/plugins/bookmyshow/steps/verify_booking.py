@@ -1,11 +1,11 @@
 import logging
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.pages.order_summary_page import OrderSummaryPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class VerifyBookingStep(BaseBookMyShowStep):
         
         try:
             await context.page.screenshot(
-                ScreenshotOptions(path=Path("22_order_summary.png"), full_page=True)
+                ScreenshotOptions(path=artifact_path("22_order_summary.png"), full_page=True)
             )
         except Exception:
             pass

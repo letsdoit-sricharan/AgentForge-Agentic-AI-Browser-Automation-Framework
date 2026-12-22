@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import logging
 import time
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow import Workflow
@@ -45,7 +44,13 @@ from app.plugins.bookmyshow.steps.generate_qr_payment import GenerateQRPaymentSt
 from app.plugins.bookmyshow.steps.monitor_payment import MonitorPaymentStep
 from app.plugins.bookmyshow.steps.ticket_retrieval import TicketRetrievalStep
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
+from app.plugins.bookmyshow.state.booking_state import (
+    ExecutionStatus,
+    ensure_booking_state,
+    save_booking_state,
+)
 from app.agent.llm_monitor import LLMWorkflowMonitor
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -147,26 +152,72 @@ class BookingWorkflow(Workflow):
             request.ticket_count,
         )
 
+        booking_state = ensure_booking_state(context, request)
+        booking_state.execution_status = ExecutionStatus.RUNNING
+        save_booking_state(context, booking_state)
+
         # ── Step execution ────────────────────────────────────────────
-        # Payment steps must NEVER be automated by LLM.  The monitor is
-        # deliberately skipped for these two steps so human approval is
-        # preserved unconditionally.
-        _PAYMENT_STEPS = {"generate_qr_payment", "monitor_payment"}
+        # Contact submission and every payment step stay outside autonomous
+        # execution. The step classes remain registered so the fixed sequence
+        # is still visible, and the loop halts before running them.
+        _HALT_BEFORE = {
+            "contact_details",
+            "verify_booking",
+            "select_payment",
+            "initiate_payment",
+            "generate_qr_payment",
+            "monitor_payment",
+            "ticket_retrieval",
+        }
+        _PAYMENT_STEPS = set(_HALT_BEFORE)
         _MAX_RECOVERY_ATTEMPTS = 2
 
         for step in self.steps:
+            if step.name in _HALT_BEFORE or booking_state.payment_boundary_reached:
+                booking_state.payment_boundary_reached = True
+                booking_state.execution_status = ExecutionStatus.STOPPED_BEFORE_PAYMENT
+                save_booking_state(context, booking_state)
+                msg = (
+                    "Autonomous execution stopped before contact submission and payment. "
+                    "No contact details were submitted and no payment was started."
+                )
+                emit(WorkflowEventType.WORKFLOW_COMPLETED, message=msg)
+                logger.info("WORKFLOW_STOPPED_BEFORE_PAYMENT | %s", step.name)
+                return WorkflowResult(
+                    success=True,
+                    message=msg,
+                    data={
+                        "booking_state": booking_state.to_dict(),
+                        "stopped_before_payment": True,
+                    },
+                )
+
             emit(WorkflowEventType.TASK_STARTED, task_name=step.name)
             step_start = time.perf_counter()
+            consequential_before = booking_state.consequential_action_taken
 
             result = await step.execute(context)
 
             duration = time.perf_counter() - step_start
 
-            # ── LLM recovery loop (non-payment steps only) ──────────────
-            if not result.success and step.name not in _PAYMENT_STEPS:
+            # Do not retry or invoke LLM recovery if a consequential action or
+            # payment-boundary encounter already occurred during this step.
+            can_attempt_recovery = (
+                not result.success
+                and step.name not in _PAYMENT_STEPS
+                and not booking_state.payment_boundary_reached
+                and not (booking_state.consequential_action_taken and not consequential_before)
+            )
+
+            # ── LLM recovery loop (non-payment, pre-consequential steps only) ──
+            if can_attempt_recovery:
                 recovery_attempts = 0
 
                 while not result.success and recovery_attempts < _MAX_RECOVERY_ATTEMPTS:
+                    if booking_state.payment_boundary_reached or (
+                        booking_state.consequential_action_taken and not consequential_before
+                    ):
+                        break
                     recovery_attempts += 1
                     logger.warning(
                         "Step '%s' failed (attempt %d/%d): %s — invoking LLM monitor.",
@@ -200,14 +251,16 @@ class BookingWorkflow(Workflow):
                         )
                         break  # exit inner loop; handled by outer failure block below
 
-                    # SKIP_STEP — treat as success, advance to next step
+                    # SKIP_STEP cannot satisfy a failed postcondition.
                     if recovery.action == "SKIP_STEP":
                         emit(
-                            WorkflowEventType.STEP_RECOVERY_SUCCEEDED,
+                            WorkflowEventType.STEP_RECOVERY_FAILED,
                             task_name=step.name,
-                            message=f"Step skipped by LLM: {recovery.reasoning}",
+                            message=(
+                                "SKIP_STEP was refused because the step postcondition "
+                                f"is still unmet: {recovery.reasoning}"
+                            ),
                         )
-                        result = type(result)(success=True, message="Skipped by LLM monitor.")
                         break
 
                     # DISMISS_MODAL / CLICK_ELEMENT / RETRY — execute then retry step
@@ -239,7 +292,7 @@ class BookingWorkflow(Workflow):
             try:
                 filename = f"{step_idx:02d}_{step.name}.png"
                 await context.page.screenshot(
-                    ScreenshotOptions(path=Path(filename))
+                    ScreenshotOptions(path=artifact_path(filename))
                 )
                 step_idx += 1
             except Exception:
@@ -249,12 +302,15 @@ class BookingWorkflow(Workflow):
                 # Failure screenshot
                 try:
                     await context.page.screenshot(
-                        ScreenshotOptions(path=Path("WORKFLOW_FAILURE.png"))
+                        ScreenshotOptions(path=artifact_path("WORKFLOW_FAILURE.png"))
                     )
                 except Exception:
                     pass
 
                 msg = f"Workflow failed at step '{step.name}': {result.message}"
+                booking_state.execution_status = ExecutionStatus.FAILED
+                booking_state.failure = msg
+                save_booking_state(context, booking_state)
                 emit(
                     WorkflowEventType.TASK_FAILED,
                     task_name=step.name,
@@ -263,7 +319,11 @@ class BookingWorkflow(Workflow):
                 emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
 
                 logger.error("WORKFLOW_FAILED at '%s' after %.2fs", step.name, duration)
-                return WorkflowResult(success=False, message=msg)
+                return WorkflowResult(
+                    success=False,
+                    message=msg,
+                    data={"booking_state": booking_state.to_dict()},
+                )
 
             emit(
                 WorkflowEventType.TASK_COMPLETED,
@@ -273,9 +333,11 @@ class BookingWorkflow(Workflow):
 
         # ── Workflow complete ─────────────────────────────────────────
         total_duration = time.perf_counter() - workflow_start
+        booking_state.execution_status = ExecutionStatus.COMPLETED
+        save_booking_state(context, booking_state)
         msg = (
-            f"Booking workflow completed successfully in {total_duration:.1f}s. "
-            f"Stopped before payment as required."
+            f"Booking workflow completed in {total_duration:.1f}s "
+            "without entering payment."
         )
         emit(WorkflowEventType.WORKFLOW_COMPLETED, message=msg)
 
@@ -287,4 +349,8 @@ class BookingWorkflow(Workflow):
         )
         logger.info("=" * 60)
 
-        return WorkflowResult(success=True, message=msg)
+        return WorkflowResult(
+            success=True,
+            message=msg,
+            data={"booking_state": booking_state.to_dict()},
+        )

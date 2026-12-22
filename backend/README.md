@@ -2,6 +2,31 @@
 
 Production-grade Agentic AI Browser Automation Framework. AgentForge enables natural language-driven browser automation through a clean, layered architecture that separates concerns and maintains browser independence.
 
+## Quick start
+
+Requires **Python 3.10 or newer** (the project venv uses 3.13). The system Python 3.9 will not work; the app refuses to import under it.
+
+```powershell
+# from backend/
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m playwright install chromium
+copy .env.example .env        # then fill in values; OPENAI_API_KEY is optional
+```
+
+Run every offline check (lint + all tests, no network, no API key used):
+
+```powershell
+powershell -File scripts\check.ps1     # Windows
+bash scripts/check.sh                  # Linux / macOS / Git Bash
+```
+
+- Extra pytest arguments pass through, e.g. `scripts\check.ps1 -k booking`.
+- Screenshots and diagnostics are written to `backend/artifacts/`, which is git-ignored.
+- Tests listed in `conftest.py` → `KNOWN_FAILURES` are real bugs scheduled in [docs/PLAN.md](../docs/PLAN.md). Delete an entry when its fix lands.
+- Tests cannot reach the internet: `conftest.py` blocks every non-loopback connection and fails the run if one is attempted, even if the code swallows the error. Browser tests must open local files only. To opt out locally (never in CI): `AGENTFORGE_ALLOW_NETWORK=1`.
+- CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs this same script on every push and pull request, on Python 3.10 and 3.13, with headless Chromium and no secrets.
+
 ## 🏗️ Architecture
 
 AgentForge follows **Clean Architecture** principles with strict dependency inversion:

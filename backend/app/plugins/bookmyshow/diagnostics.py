@@ -15,12 +15,12 @@ Does NOT:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from pathlib import Path
 from typing import Any
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ async def capture_failure_state(
             screenshot_dir.mkdir(parents=True, exist_ok=True)
             path = screenshot_dir / f"FAILURE_{safe_name}.png"
         else:
-            path = Path(f"FAILURE_{safe_name}.png")
+            path = artifact_path(f"FAILURE_{safe_name}.png")
 
         await page.screenshot(ScreenshotOptions(path=path, full_page=True))
         state["screenshot_path"] = str(path)

@@ -118,25 +118,22 @@ venv.bak/
 
 # ==========================================
 # AgentForge - Generated / Debug Artifacts
+# (paths are relative to backend/)
 # ==========================================
 
-# Debug screenshots
-backend/debug_*.png
-backend/bms_*.png
+# All runtime output goes here (screenshots, page dumps, diagnostics)
+/artifacts/
+/diagnostics/
+/screenshots/
+/traces/
+/videos/
+/logs/
 
-# Temporary debug scripts
-backend/debug_*.py
-backend/test_bms.py
-backend/test_locator.py
-backend/validate_booking.py
-
-# Runtime diagnostics
-backend/diagnostics/
-
-# Browser artifacts
-backend/screenshots/
-backend/traces/
-backend/videos/
+# Stray debug output in the backend root
+/*.png
+/*.jpg
+/*_dump.html
+/*.db
 
 # Playwright reports
 playwright-report/

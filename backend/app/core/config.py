@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # -----------------------------------------------------------------------
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
+    OPENAI_TIMEOUT_SECONDS: float = 20.0
+    BOOKING_DECISION_MODE: str = "deterministic"
 
     # -----------------------------------------------------------------------
     # Browser Engine
@@ -61,6 +63,11 @@ class Settings(BaseSettings):
     BROWSER_NAME: str = "chromium"
     HEADLESS: bool = True
     BROWSER_TIMEOUT: int = 30000
+
+    # -----------------------------------------------------------------------
+    # Artifacts (screenshots, traces, page dumps). Git-ignored.
+    # -----------------------------------------------------------------------
+    ARTIFACTS_DIR: Path = BASE_DIR / "artifacts"
 
     # -----------------------------------------------------------------------
     # Logging

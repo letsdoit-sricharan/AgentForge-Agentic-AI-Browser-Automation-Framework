@@ -1,11 +1,11 @@
 import logging
-from pathlib import Path
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.pages.food_page import FoodPage
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.core.artifacts import artifact_path
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class SkipFoodStep(BaseBookMyShowStep):
         
         try:
             await context.page.screenshot(
-                ScreenshotOptions(path=Path("16_food_page.png"), full_page=False)
+                ScreenshotOptions(path=artifact_path("16_food_page.png"), full_page=False)
             )
         except Exception:
             pass
@@ -65,7 +65,7 @@ class SkipFoodStep(BaseBookMyShowStep):
         
         try:
             await context.page.screenshot(
-                ScreenshotOptions(path=Path("17_food_skipped.png"), full_page=False)
+                ScreenshotOptions(path=artifact_path("17_food_skipped.png"), full_page=False)
             )
         except Exception:
             pass

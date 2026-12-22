@@ -13,18 +13,19 @@ class DummyPage:
     Fake Browser Engine page.
     """
 
-    async def wait_for_load_state(
+    async def wait_for_load(
         self,
-        load_state,
+        state,
         timeout=None,
     ):
+        load_state = state
         print(
             f"Waiting for {load_state.name} "
             f"(timeout={timeout})"
         )
 
 
-async def run_test():
+async def test_run():
 
     print("\n==============================")
     print(" Wait Action Test ")
@@ -46,4 +47,4 @@ async def run_test():
 
 
 if __name__ == "__main__":
-    asyncio.run(run_test())
+    asyncio.run(test_run())

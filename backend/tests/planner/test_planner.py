@@ -1,7 +1,7 @@
 import pytest
 from typing import List
 
-from app.planner.models import Intent, Entity, Goal, Plan, PlanningResult
+from app.planner.models import Intent, Entity, Goal
 from app.planner.interfaces import IntentRecognizer, ParameterExtractor, TaskPlanner
 from app.planner.default_planner import DefaultPlanner
 from app.planner.exceptions import IntentRecognitionError

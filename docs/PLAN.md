@@ -1,0 +1,182 @@
+# AgentForge: Build Plan (start → deployment)
+
+**Goal:** a hybrid AI agent that turns a plain-English request into a completed task on a website, using plugins as tools. Code does the work; the LLM handles understanding, choosing and recovering; a human approves anything irreversible.
+
+**How we work:** one module at a time. Each module has a goal, what gets built, its tests, and a "done when" check. A module is finished only when its tests pass and you have reviewed it. You commit; Claude does not.
+
+---
+
+## Ground rules (apply to every module)
+
+1. **Never run the commit phase (seats → payment) against a live site.** Live runs are read-only (explore phase), only with your explicit approval.
+2. **Tests run offline by default:** mocked LLM, local fixture pages, no API keys needed.
+3. **Use the project venv** (`backend/.venv`, Python 3.13). Never the system Python 3.9.
+4. **No secrets in code, logs, tests or commits.** Keys come from `.env` only.
+5. **Every module leaves the full test suite green** (except tests explicitly marked as known failures).
+
+## Testing levels
+
+| Level | What it checks | Speed | Runs in CI |
+|---|---|---|---|
+| Unit | One class or function, everything else mocked | ms | Yes |
+| Integration | Several parts together, e.g. orchestrator + steps + fixture pages | seconds | Yes |
+| End-to-end (offline) | API → agent → browser → fixture site → result | seconds | Yes |
+| Evaluation | Success rate, cost and steps over a scenario set | minutes | Nightly / on demand |
+| Live smoke | Explore phase only, against the real site | minutes | Never; manual, with approval |
+
+---
+
+## Phase A: Foundation
+
+### M0. Environment and cleanup (size: S)
+- **Build:** pin Python ≥3.10 in `pyproject.toml`; `.env.example`; remove unused `langgraph`/`langchain`; delete the 116 debug screenshots in `backend/` and stop steps writing there (write to `artifacts/` instead, ignored by git); add `ruff` lint + format; one command to run tests.
+- **Tests:** existing suite runs green under the venv.
+- **Done when:** a fresh clone can install and run all tests offline with one documented command.
+
+### M1. CI pipeline (size: S)
+- **Build:** GitHub Actions running lint + unit + integration tests with Playwright Chromium, no secrets.
+- **Tests:** the CI run itself.
+- **Done when:** every push shows a pass or fail badge.
+
+## Phase B: Reliable core
+
+### M2. Safety gate (size: S) — highest priority
+- **Build:** steps declare `irreversible = True`; the orchestrator refuses to run them without an approval tied to that job; dry-run mode is the default; BookMyShow payment and ticket steps are marked irreversible.
+- **Tests:** irreversible step blocked without approval; approval for job A doesn't unlock job B; dry run stops before the first irreversible step; the current failing safety test passes.
+- **Done when:** it is impossible to reach payment without an explicit approval call.
+
+### M3. Step contract (size: M)
+- **Build:** every step has `precondition()`, `run()`, `postcondition()`, a timeout and a structured result (`ok` / `failed(reason)` / `needs_input(question)`); replace the 39 `except Exception: pass` with real error types; replace `print()` with the logger.
+- **Tests:** unit tests for the contract; a step whose postcondition fails is reported as failed, never as success.
+- **Done when:** all BookMyShow steps follow the contract.
+
+### M4. Job state machine and persistence (size: M)
+- **Build:** job states `QUEUED → RUNNING → AWAITING_INPUT / AWAITING_APPROVAL → COMPLETED / FAILED / CANCELLED`; save a checkpoint after each step (SQLite for dev, Postgres for prod); resume from a checkpoint; cancel a running job.
+- **Tests:** illegal state transitions rejected; restart the server mid-job and resume; cancel stops at the next step boundary.
+- **Done when:** no job state lives only in memory.
+
+### M5. Offline fixture site (size: M)
+- **Build:** saved copies of each BookMyShow page (home, city popup, search, movie, theatres, shows, seat map), served locally; plugin base URL comes from config so tests point at fixtures.
+- **Tests:** the whole explore workflow runs end-to-end against fixtures.
+- **Done when:** the full workflow is testable without internet.
+
+## Phase C: The BookMyShow plugin done properly
+
+### M6. Explore / commit split (size: M)
+- **Build:** an explore workflow (read-only) that collects options: shows, theatres, times, prices, available adjacent seats; a commit workflow (seat select → contact → approval → payment) that starts only from a chosen option.
+- **Tests:** explore returns structured options from fixtures; commit cannot start without a chosen option.
+- **Done when:** a user can see real options before anything is reserved.
+
+### M7. Selection logic as constraint solving (size: S)
+- **Build:** fix the Phase 1 rules: no substitution; unavailable vs ambiguous vs selected; adjacent seats for N tickets; time window and price limit.
+- **Tests:** the 2 failing Phase 1 tests pass; table-driven cases (sold out, preferred theatre missing, two matching movies, not enough adjacent seats).
+- **Done when:** every outcome is one of selected / ambiguous (ask) / unavailable (explain).
+
+## Phase D: The AI layer
+
+### M8. LLM provider layer (size: S)
+- **Build:** one `LLMClient` interface (structured output into pydantic models, timeouts, retries, token and cost counting); an OpenAI implementation; a fake client for tests; per-job LLM budget.
+- **Tests:** schema validation; budget exceeded → graceful fallback; no network in tests.
+- **Done when:** nothing outside this module imports `openai` directly.
+
+### M9. Understanding and clarification (size: M)
+- **Build:** request → structured task (slot filling); detect missing or ambiguous slots and generate one clear question; merge the user's answer back in; the rule-based fallback stays.
+- **Tests:** a table of 40+ phrasings (dates like "tomorrow", "this Friday", counts in words, typos) for the fallback; mocked LLM for the LLM path; missing city → asks for city.
+- **Done when:** incomplete requests produce a question, never a guess.
+
+### M10. Plugin manifests and routing (size: M)
+- **Build:** each plugin publishes a manifest (name, description, input schema, irreversible steps); a router picks the plugin (LLM, with a keyword fallback); **a second, simple plugin** to prove the abstraction is not BookMyShow-shaped.
+- **Tests:** routing table (movie request → BookMyShow, other request → plugin 2, unknown → "I can't do that yet"); second plugin's workflow runs against its own fixtures.
+- **Done when:** adding a plugin needs no changes to the core.
+
+### M11. Failure recovery (ReAct) (size: L)
+- **Build:** when a step fails, send the LLM an observation (screenshot + simplified page structure + the step's goal); it can only choose from a small safe action set (click, type, scroll, close popup, wait); code verifies the postcondition; fixes that work are cached per site; hard caps on attempts and cost; recovery is **never** allowed on irreversible steps.
+- **Tests:** fixture pages with renamed buttons and surprise popups; recovery succeeds via the fake LLM; cached fix reused without an LLM call; recovery refused on irreversible steps.
+- **Done when:** a changed selector is fixed automatically and the second run needs no LLM.
+
+## Phase E: Product
+
+### M12. Conversation API (size: M)
+- **Build:** `POST /tasks` (request), `GET /tasks/{id}` (state), `POST /tasks/{id}/answer` (clarification), `POST /tasks/{id}/choose` (option), `POST /tasks/{id}/approve`, `POST /tasks/{id}/cancel`, SSE progress stream.
+- **Tests:** a full conversation through the API with stubs: ask → answer → options → choose → approve (dry run) → done.
+- **Done when:** the API covers every state of the job machine.
+
+### M13. Frontend (size: M)
+- **Build:** the existing React app becomes a chat view: request box, clarifying questions, option cards with prices, an approval dialog, live step progress with screenshots.
+- **Tests:** component tests; one browser end-to-end test against the backend in dry-run mode.
+- **Done when:** a user can go from request to approval screen without touching the API.
+
+### M14. Guardrails and observability (size: S)
+- **Build:** max ticket price; per-job time and LLM-cost caps; idempotency (never repeat a commit step that already succeeded); structured logs; a per-job trace with screenshots; basic metrics (success rate, duration, cost).
+- **Tests:** each cap triggers correctly; retrying a completed commit step is a no-op.
+- **Done when:** every job has a readable trace and can't exceed its limits.
+
+## Phase F: Measure
+
+### M15. Evaluation harness (size: M)
+- **Build:** 30–50 scenarios (easy, ambiguous, sold out, typos, broken pages); a runner over fixtures; a report with success rate, clarification accuracy, steps, LLM calls, cost, time; compare rules-only vs hybrid.
+- **Tests:** the harness runs in CI on a small subset; the full run is on demand.
+- **Done when:** you have numbers for the project report.
+
+## Phase G: Ship
+
+### M16. Security hardening (size: M)
+- **Build:** API authentication (one user per job); rate limiting; secrets only from the environment; no payment data ever stored; site logins (if needed) in an encrypted store; review terms of use for each site automated.
+- **Tests:** unauthenticated requests rejected; user A can't see or approve user B's job; logs contain no secrets.
+- **Done when:** a basic security review passes.
+
+### M17. Deployment (size: M)
+- **Build:**
+  - backend Docker image on the official Playwright base image, headless in production;
+  - browser jobs move from FastAPI background tasks to a **separate worker** with a queue (Redis + a worker library), so the API stays responsive and browsers can be scaled;
+  - `docker-compose` for local (API, worker, Postgres, Redis, frontend) with real passwords from `.env`, not `postgres/postgres`;
+  - health checks; migrations;
+  - deploy to one VM or a container host; CI builds and deploys on tagged releases.
+- **Tests:** smoke test against the deployed instance in dry-run mode; restart the worker mid-job and the job resumes.
+- **Done when:** a tagged release deploys automatically and passes the smoke test.
+
+## Later (after deployment)
+
+- **M18. Preference memory:** remember preferred theatres, seats, language and budget; fill missing slots from the profile.
+- **M19. Watch-and-act:** "tell me when tickets open"; scheduled read-only checks, then notify.
+
+---
+
+## Order and dependencies
+
+```
+M0 → M1 → M2 → M3 → M4 → M5 → M6 → M7
+                          │
+                          └→ M8 → M9 → M10 → M11
+                                               │
+           M12 (needs M4, M6, M9) → M13 → M14 → M15 → M16 → M17 → M18, M19
+```
+
+**Milestones**
+- **After M7:** a safe, reliable, fully tested BookMyShow workflow without any LLM.
+- **After M11:** the full AI agent works offline.
+- **After M15:** measured results you can present.
+- **After M17:** deployed.
+
+## Progress
+
+| Module | Status | Tests | Notes |
+|---|---|---|---|
+| M0 | Done (awaiting review) | 351 passed, 2 skipped, 3 xfail (known bugs: M2, M7) | Lint baseline = real errors only; style rules + F841 tighten in M3. Action Library tests are print-style smoke tests: rewrite with asserts in M3. `InitiatePaymentStep` ignores `wait_for_payment_page` result (fix in M2/M3). |
+| M1 | Built, not yet run on GitHub (needs a push) | Local: 353 passed, 2 skipped, 3 xfail; network guard verified to fail a run that leaks | `.github/workflows/ci.yml`, Python 3.10 + 3.13, Chromium, no secrets. Network guard in `conftest.py`. Frontend CI deferred to M13 (no ESLint config, Node not installed locally). |
+| M2 | Not started | | |
+| M3 | Not started | | |
+| M4 | Not started | | |
+| M5 | Not started | | |
+| M6 | Not started | | |
+| M7 | Not started | | |
+| M8 | Not started | | |
+| M9 | Not started | | |
+| M10 | Not started | | |
+| M11 | Not started | | |
+| M12 | Not started | | |
+| M13 | Not started | | |
+| M14 | Not started | | |
+| M15 | Not started | | |
+| M16 | Not started | | |
+| M17 | Not started | | |

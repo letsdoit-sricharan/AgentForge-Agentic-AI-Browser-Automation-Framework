@@ -4,7 +4,6 @@ import asyncio
 import logging
 
 from app.plugin_framework.pages import BasePage
-from app.actions.element import FillAction
 
 logger = logging.getLogger(__name__)
 
@@ -166,18 +165,18 @@ class CheckoutPage(BasePage):
                 return False
                 
             # Validation check
-            validation = await self.page.js_bridge.evaluate(f"""
-            () => {{
+            validation = await self.page.js_bridge.evaluate("""
+            () => {
                 const emailField = document.querySelector('input[type="email"]') || document.querySelector('input[id*="email"]');
                 const phoneField = document.querySelector('input[type="tel"]') || document.querySelector('input[type="number"]') || document.querySelector('input[id*="phone"]') || document.querySelector('input[id*="mobile"]');
-                if (emailField && phoneField) {{
-                    return {{
+                if (emailField && phoneField) {
+                    return {
                         email_value: emailField.value,
                         phone_value: phoneField.value
-                    }};
-                }}
+                    };
+                }
                 return null;
-            }}
+            }
             """)
             if validation:
                 if validation.get("email_value") == email and validation.get("phone_value") == phone:

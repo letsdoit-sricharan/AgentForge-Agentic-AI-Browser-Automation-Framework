@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional
+from typing import Optional
 
 from app.plugin_framework.pages import BasePage
 from app.plugins.bookmyshow.models.booking_summary import BookingSummary
