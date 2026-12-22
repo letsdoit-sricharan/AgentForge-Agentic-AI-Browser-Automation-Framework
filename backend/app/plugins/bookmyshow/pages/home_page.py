@@ -25,6 +25,7 @@ from app.actions.navigation import NavigateAction, WaitAction
 from app.browser_engine.exceptions.timeout_errors import BrowserTimeoutError
 from app.browser_engine.models.load_state import LoadState
 from app.browser_engine.models.navigation_options import NavigationOptions
+from app.core.config import settings
 from app.plugin_framework.pages import BasePage
 from app.plugin_framework.errors import BROWSER_ERRORS
 
@@ -36,7 +37,10 @@ class HomePage(BasePage):
     Page Object representing the BookMyShow homepage.
     """
 
-    URL = "https://in.bookmyshow.com"
+    @property
+    def url(self) -> str:
+        """Site root, from settings (tests point it at the local fixture site)."""
+        return settings.BOOKMYSHOW_BASE_URL.rstrip("/")
 
     _NAV_TIMEOUT_MS = 60_000
 
@@ -63,7 +67,7 @@ class HomePage(BasePage):
     async def open(self) -> None:
         """Navigate to the BookMyShow homepage."""
         await NavigateAction(
-            url=self.URL,
+            url=self.url,
             options=NavigationOptions(
                 wait_until=LoadState.DOM_CONTENT_LOADED,
                 timeout=self._NAV_TIMEOUT_MS,

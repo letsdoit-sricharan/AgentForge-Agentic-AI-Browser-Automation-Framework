@@ -244,7 +244,7 @@ class MoviePage(BasePage):
                 }
 
                 // Starts-with match (title only, small element)
-                const titleOnly = normalize(targetTitle.split('\n')[0]);
+                const titleOnly = normalize(targetTitle.split('\\n')[0]);
                 for (let item of items) {
                     const text = normalize(item.innerText || item.textContent);
                     if (text.startsWith(titleOnly) && text.length < titleOnly.length + 60) {

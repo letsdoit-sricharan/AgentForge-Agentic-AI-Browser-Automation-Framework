@@ -174,8 +174,13 @@ class BookingState:
         self.stage = observation.stage
         self.snapshot_id = observation.snapshot_id
         self.observation_version += 1
-        self.observed_city = observation.observed_city
-        self.observed_movie = observation.observed_movie
+        # A page that does not show the city or movie (e.g. the seat map)
+        # keeps the last observed value; a page that shows a different one
+        # replaces it.
+        if observation.observed_city:
+            self.observed_city = observation.observed_city
+        if observation.observed_movie:
+            self.observed_movie = observation.observed_movie
         self.visible_dialogs = list(observation.dialogs)
         if observation.stage == BrowserStage.PAYMENT_BOUNDARY:
             self.payment_boundary_reached = True

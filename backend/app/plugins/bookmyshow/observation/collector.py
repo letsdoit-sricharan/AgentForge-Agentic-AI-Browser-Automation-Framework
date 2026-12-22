@@ -298,7 +298,9 @@ def classify_stage(probe: dict[str, Any]) -> BrowserStage:
         return BrowserStage.MOVIE_SEARCH
     if landmarks.get("city_search"):
         return BrowserStage.CITY_SELECTION
-    if "bookmyshow.com" in url and "/explore/home" in url:
+    # Path only, not the host: the same pages are served by the offline
+    # fixture site under a different base URL.
+    if "/explore/home" in url:
         return BrowserStage.HOMEPAGE
     if url:
         return BrowserStage.UNKNOWN

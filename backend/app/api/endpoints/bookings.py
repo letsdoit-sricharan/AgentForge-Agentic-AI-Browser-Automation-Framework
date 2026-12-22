@@ -42,6 +42,7 @@ from app.browser_engine.implementations.playwright.playwright_browser import (
     PlaywrightBrowser,
 )
 from app.browser_engine.models.browser_options import BrowserOptions
+from app.core.config import settings
 from app.jobs.runner import (
     ExecutionOutcome,
     JobConflict,
@@ -150,7 +151,7 @@ async def _execute_in_browser(job: Job, input_data: dict[str, Any]) -> Execution
 
     try:
         options = BrowserOptions(
-            headless=False,
+            headless=settings.HEADLESS,
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "

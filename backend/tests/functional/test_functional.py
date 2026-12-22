@@ -10,12 +10,10 @@ These exercise real code paths end to end, but stay fully offline:
 from __future__ import annotations
 
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-STATIC_DIR = Path(__file__).resolve().parents[2] / "app" / "static"
 
 VALID_BOOKING = {
     "city": "Mumbai",
@@ -229,9 +227,3 @@ class TestBrowserEngine:
         await page.goto(f.as_uri())
         assert await page.evaluate("1 + 2") == 3
 
-    async def test_local_mock_bms_page_loads(self, page):
-        mock = STATIC_DIR / "mock_bms.html"
-        if not mock.exists():
-            pytest.skip("mock_bms.html not present")
-        await page.goto(mock.as_uri())
-        assert await page.title()

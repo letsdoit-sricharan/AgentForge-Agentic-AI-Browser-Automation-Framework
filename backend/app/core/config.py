@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     BROWSER_TIMEOUT: int = 30000
 
     # -----------------------------------------------------------------------
+    # BookMyShow plugin
+    # Where the plugin opens the site. Tests point this at the local fixture
+    # site (tests/fixture_site); nothing else needs to change.
+    # -----------------------------------------------------------------------
+    BOOKMYSHOW_BASE_URL: str = "https://in.bookmyshow.com"
+
+    # -----------------------------------------------------------------------
     # Artifacts (screenshots, traces, page dumps). Git-ignored.
     # -----------------------------------------------------------------------
     ARTIFACTS_DIR: Path = BASE_DIR / "artifacts"
