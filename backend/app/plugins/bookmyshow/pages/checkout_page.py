@@ -8,6 +8,23 @@ from app.plugin_framework.pages import BasePage
 logger = logging.getLogger(__name__)
 
 
+
+# Fills the contact form from ``{email, phone}`` passed as the script argument.
+FILL_CONTACT_SCRIPT = r"""
+({ email, phone }) => {
+    const emailField = document.querySelector('input[type="email"]') || document.querySelector('input[id*="email"]');
+    const phoneField = document.querySelector('input[type="tel"]') || document.querySelector('input[type="number"]') || document.querySelector('input[id*="phone"]') || document.querySelector('input[id*="mobile"]');
+    if (!emailField || !phoneField || typeof email !== 'string' || typeof phone !== 'string') return false;
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    for (const [field, value] of [[emailField, email], [phoneField, phone]]) {
+        setValue.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return true;
+}
+"""
+
 class CheckoutPage(BasePage):
     """
     Page object for the Checkout / Contact Details page on BookMyShow.
@@ -135,31 +152,14 @@ class CheckoutPage(BasePage):
         """
         Fill the email and phone number on the contact details page.
         """
-        logger.debug(f"fill_contact_details: filling email='{email}' and phone='{phone}'")
+        # The values are passed to the script as an argument, never spliced
+        # into its source: a quote in them cannot break or change the script.
+        # They are personal data, so they are not logged either.
+        logger.debug("fill_contact_details: filling email and phone")
         try:
-            # We'll use JS to fill it reliably since the DOM might hide the inputs or use custom wrappers
-            filled = await self.page.js_bridge.evaluate(f"""
-            () => {{
-                const emailField = document.querySelector('input[type="email"]') || document.querySelector('input[id*="email"]');
-                const phoneField = document.querySelector('input[type="tel"]') || document.querySelector('input[type="number"]') || document.querySelector('input[id*="phone"]') || document.querySelector('input[id*="mobile"]');
-                
-                if (emailField && phoneField) {{
-                    const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-                    
-                    nativeInputValueSetter.call(emailField, '{email}');
-                    emailField.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    emailField.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    
-                    nativeInputValueSetter.call(phoneField, '{phone}');
-                    phoneField.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    phoneField.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    
-                    return true;
-                }}
-                return false;
-            }}
-            """)
-            
+            # JS fills it reliably even when the DOM hides inputs or uses custom wrappers.
+            filled = await self.page.js_bridge.evaluate(FILL_CONTACT_SCRIPT, {"email": email, "phone": phone})
+
             if not filled:
                 logger.error("fill_contact_details: Inputs not found via JS.")
                 return False
@@ -183,7 +183,7 @@ class CheckoutPage(BasePage):
                     logger.debug("fill_contact_details: Fields successfully validated.")
                     return True
                 else:
-                    logger.warning(f"fill_contact_details: Validation mismatch: {validation}")
+                    logger.warning("fill_contact_details: the fields did not keep the values")
             
         except Exception as e:
             logger.error(f"fill_contact_details: Failed to fill contact details: {e}")

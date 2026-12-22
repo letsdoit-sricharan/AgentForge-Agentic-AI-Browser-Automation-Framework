@@ -12,6 +12,9 @@ import socket
 
 import pytest
 
+# Fixtures for the offline end-to-end tests (fixture site, headless page).
+pytest_plugins = ["tests.e2e.fixtures"]
+
 KNOWN_FAILURES = {
     "app/plugins/bookmyshow/tests/test_phase1_foundation.py::"
     "test_unavailable_preferred_theatre_is_rejected_without_substitution": (

@@ -196,11 +196,12 @@ def test_name_list_matches_flagged_steps():
     assert flagged == set(_CONSEQUENTIAL_STEP_NAMES)
 
 
-def test_only_contact_details_is_irreversible_in_booking_workflow():
+def test_contact_details_and_order_summary_are_irreversible_in_booking_workflow():
+    # verify_booking clicks Continue/Pay on the order summary (M6 fix).
     from app.plugins.bookmyshow.workflows.booking_workflow import BookingWorkflow
 
     irreversible = [s.name for s in BookingWorkflow().steps if s.irreversible]
-    assert irreversible == ["contact_details"]
+    assert irreversible == ["contact_details", "verify_booking"]
 
 
 # ---------------------------------------------------------------------------

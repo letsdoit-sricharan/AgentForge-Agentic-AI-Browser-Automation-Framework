@@ -23,6 +23,7 @@ from app.plugins.interfaces.plugin_context import PluginContext
 from .metadata import METADATA
 from .models.booking_request import BookingRequest
 from .workflows.booking_workflow import BookingWorkflow
+from .workflows.explore_commit import CommitWorkflow, ExploreWorkflow
 
 
 class BookMyShowPlugin(Plugin):
@@ -33,8 +34,11 @@ class BookMyShowPlugin(Plugin):
     def __init__(self) -> None:
         self._context: PluginContext | None = None
         self._workflow = BookingWorkflow()
+        # booking_workflow: the one-shot flow. explore_workflow and
+        # commit_workflow: the two phases (M6); see workflows/explore_commit.py.
         self.workflows = {
-            "booking_workflow": self._workflow
+            workflow.name: workflow
+            for workflow in (self._workflow, ExploreWorkflow(), CommitWorkflow())
         }
 
     @property

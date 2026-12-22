@@ -23,7 +23,7 @@ from app.jobs.states import JobState
 from app.jobs.store import JobStore
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver, classify_stage
 from app.plugins.bookmyshow.state.booking_state import BrowserStage
-from tests.fixture_site import FixtureSite, data
+from tests.fixture_site import data
 from tests.fixture_site.server import STATIC_DIR, buytickets_path, seat_layout_path
 
 TODAY = date.today()
@@ -46,35 +46,6 @@ BOOKING = {
 }
 
 CONTACT_STEP_INDEX = 9  # open_homepage ... skip_food are 0-8; contact_details is 9
-
-
-@pytest.fixture(scope="module")
-def site():
-    with FixtureSite(today=TODAY) as running:
-        yield running
-
-
-@pytest.fixture
-def on_fixture_site(site, monkeypatch):
-    monkeypatch.setattr(settings, "BOOKMYSHOW_BASE_URL", site.url)
-    monkeypatch.setattr(settings, "HEADLESS", True)
-    site.requests.clear()
-    return site
-
-
-@pytest.fixture
-async def page():
-    from app.browser_engine.implementations.playwright.playwright_adapter import PlaywrightAdapter
-    from app.browser_engine.implementations.playwright.playwright_browser import PlaywrightBrowser
-    from app.browser_engine.models.browser_options import BrowserOptions
-
-    browser = PlaywrightBrowser(PlaywrightAdapter())
-    await browser.launch(BrowserOptions(headless=True))
-    try:
-        session = await browser.new_session()
-        yield await session.new_page()
-    finally:
-        await browser.close()
 
 
 def _executor():

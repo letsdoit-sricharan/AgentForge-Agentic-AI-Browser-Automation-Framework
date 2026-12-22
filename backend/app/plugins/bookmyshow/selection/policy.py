@@ -528,3 +528,57 @@ def select_seats(
         reason=f"Selected {count} identified seat(s) from the current observation.",
         candidates=list(pool),
     )
+
+
+def select_named_seats(
+    observation: BookingObservation,
+    labels: list[str],
+    constraints: BookingConstraints,
+) -> SelectionDecision:
+    """Select exactly the seats the user chose (commit phase). Never substitutes.
+
+    Every label must appear exactly once on the current seat map and be free.
+    """
+    blocked = _blocks(observation)
+    if blocked:
+        return blocked
+    if observation.stage != BrowserStage.SEAT_SELECTION:
+        return SelectionDecision(
+            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
+            reason=f"Seat selection requires the seat stage. Observed stage: {observation.stage.value}.",
+        )
+    count = constraints.ticket_count
+    if count is None or len(labels) != count or len(set(labels)) != len(labels):
+        return SelectionDecision(
+            status=SelectionStatus.INVALID,
+            reason=f"{len(labels)} distinct chosen seat(s) do not match the ticket count {count}.",
+        )
+    chosen: list[Candidate] = []
+    missing: list[str] = []
+    taken: list[str] = []
+    for label in labels:
+        found = [item for item in observation.seat_candidates if item.label == label and item.dom_index]
+        if len(found) != 1:
+            missing.append(label)
+        elif found[0].available is not True:
+            taken.append(label)
+        else:
+            chosen.append(found[0])
+    if missing:
+        return SelectionDecision(
+            status=SelectionStatus.NO_CANDIDATES,
+            reason=f"Chosen seat(s) not found exactly once on the seat map: {', '.join(missing)}.",
+        )
+    if taken:
+        return SelectionDecision(
+            status=SelectionStatus.UNAVAILABLE,
+            reason=(
+                f"Chosen seat(s) no longer free: {', '.join(taken)}. "
+                "Other seats were not substituted."
+            ),
+        )
+    return SelectionDecision(
+        status=SelectionStatus.SELECTED,
+        reason=f"Selected the {count} chosen seat(s).",
+        candidates=chosen,
+    )

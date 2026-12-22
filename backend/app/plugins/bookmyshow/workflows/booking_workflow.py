@@ -62,6 +62,7 @@ _SEP = "=" * 60
 _CONSEQUENTIAL_STEP_NAMES = frozenset(
     {
         "contact_details",
+        "verify_booking",
         "select_payment",
         "initiate_payment",
         "generate_qr_payment",
@@ -96,26 +97,50 @@ class BookingWorkflow(Workflow):
 
         self._validator = BookingValidator()
         self._monitor = LLMWorkflowMonitor()
+        for step in self._build_steps():
+            self.add_step(step)
 
-        # Workflow steps in execution order. Payment and ticket steps are
-        # deliberately NOT registered here. ContactDetailsStep is irreversible:
-        # the safety gate stops the run before it unless the job is approved
-        # and not a dry run (see app.plugin_framework.safety).
-        self.add_step(OpenHomepageStep())
-        self.add_step(SelectCityStep())
-        self.add_step(SearchMovieStep())
-        self.add_step(SelectMovieStep())
-        self.add_step(ChooseDateStep())
-        self.add_step(ChooseTheatreStep())
-        self.add_step(ChooseShowStep())
-        self.add_step(ChooseSeatsStep())
-        self.add_step(SkipFoodStep())
-        self.add_step(ContactDetailsStep())
-        self.add_step(VerifyBookingStep())
+    #: Registered under this name in the plugin (and stored on the job).
+    workflow_name = "booking_workflow"
+
+    def _build_steps(self) -> list:
+        """Workflow steps in execution order.
+
+        Payment and ticket steps are deliberately NOT registered here.
+        ContactDetailsStep is irreversible: the safety gate stops the run
+        before it unless the job is approved and not a dry run (see
+        app.plugin_framework.safety).
+        """
+        return [
+            OpenHomepageStep(),
+            SelectCityStep(),
+            SearchMovieStep(),
+            SelectMovieStep(),
+            ChooseDateStep(),
+            ChooseTheatreStep(),
+            ChooseShowStep(),
+            ChooseSeatsStep(),
+            SkipFoodStep(),
+            ContactDetailsStep(),
+            VerifyBookingStep(),
+        ]
+
+    # Hooks for the explore and commit workflows (app.plugins.bookmyshow.workflows).
+    def _check_input(self, context: WorkflowContext) -> str | None:
+        """Why this run cannot start, beyond the booking request itself."""
+        return None
+
+    def _completion_problem(self, context: WorkflowContext) -> str | None:
+        """Why a run that went through every step still did not do its job."""
+        return None
+
+    def _extra_data(self, context: WorkflowContext) -> dict:
+        """Added to the ``data`` of every result after validation."""
+        return {}
 
     @property
     def name(self) -> str:
-        return "booking_workflow"
+        return self.workflow_name
 
     async def execute(
         self,
@@ -146,7 +171,7 @@ class BookingWorkflow(Workflow):
                     event_type=event_type,
                     execution_id=exec_id,
                     workflow_id=self.name,
-                    source="booking_workflow",
+                    source=self.name,
                     task_name=task_name,
                     payload=payload,
                 )
@@ -168,6 +193,10 @@ class BookingWorkflow(Workflow):
         if not validation.valid:
             emit(WorkflowEventType.WORKFLOW_FAILED, message=validation.message)
             return WorkflowResult(success=False, message=validation.message)
+        problem = self._check_input(context)
+        if problem:
+            emit(WorkflowEventType.WORKFLOW_FAILED, message=problem)
+            return WorkflowResult(success=False, message=problem)
 
         logger.info(
             "request validated: city=%s movie=%s date=%s tickets=%d",
@@ -212,6 +241,7 @@ class BookingWorkflow(Workflow):
                     success=False,
                     message=msg,
                     data={
+                        **self._extra_data(context),
                         "booking_state": booking_state.to_dict(),
                         "cancelled": True,
                         "step": step.name,
@@ -238,6 +268,7 @@ class BookingWorkflow(Workflow):
                     success=True,
                     message=msg,
                     data={
+                        **self._extra_data(context),
                         "booking_state": booking_state.to_dict(),
                         "stopped_before_payment": True,
                         "blocked_step": step.name,
@@ -272,6 +303,7 @@ class BookingWorkflow(Workflow):
                     success=False,
                     message=f"Needs input at step '{step.name}': {result.question}",
                     data={
+                        **self._extra_data(context),
                         "booking_state": booking_state.to_dict(),
                         "needs_input": True,
                         "question": result.question,
@@ -390,7 +422,7 @@ class BookingWorkflow(Workflow):
                 return WorkflowResult(
                     success=False,
                     message=msg,
-                    data={"booking_state": booking_state.to_dict()},
+                    data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
                 )
 
             emit(
@@ -406,10 +438,21 @@ class BookingWorkflow(Workflow):
 
         # ── Workflow complete ─────────────────────────────────────────
         total_duration = time.perf_counter() - workflow_start
+        problem = self._completion_problem(context)
+        if problem:
+            booking_state.execution_status = ExecutionStatus.FAILED
+            booking_state.failure = problem
+            save_booking_state(context, booking_state)
+            emit(WorkflowEventType.WORKFLOW_FAILED, message=problem)
+            return WorkflowResult(
+                success=False,
+                message=problem,
+                data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
+            )
         booking_state.execution_status = ExecutionStatus.COMPLETED
         save_booking_state(context, booking_state)
         msg = (
-            f"Booking workflow completed in {total_duration:.1f}s "
+            f"Workflow '{self.name}' completed in {total_duration:.1f}s "
             "without entering payment."
         )
         emit(WorkflowEventType.WORKFLOW_COMPLETED, message=msg)
@@ -425,5 +468,5 @@ class BookingWorkflow(Workflow):
         return WorkflowResult(
             success=True,
             message=msg,
-            data={"booking_state": booking_state.to_dict()},
+            data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
         )

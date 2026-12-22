@@ -15,6 +15,10 @@ class VerifyBookingStep(BaseBookMyShowStep):
     and clicks Continue to reach the Payment page.
     """
 
+    # It clicks Continue/Pay on the order summary: a consequential click.
+    # Marked so the gate covers it and a restart during it never re-runs it.
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "verify_booking"

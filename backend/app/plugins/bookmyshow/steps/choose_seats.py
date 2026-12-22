@@ -26,7 +26,11 @@ from app.plugins.bookmyshow.diagnostics import capture_failure_state
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
 from app.plugins.bookmyshow.pages.seat_page import SeatPage
-from app.plugins.bookmyshow.selection.policy import SelectionStatus, select_seats
+from app.plugins.bookmyshow.selection.policy import (
+    SelectionStatus,
+    select_named_seats,
+    select_seats,
+)
 from app.plugins.bookmyshow.selection.selector import SeatSelector
 from app.plugins.bookmyshow.state.booking_state import (
     ExecutionStatus,
@@ -84,7 +88,12 @@ class ChooseSeatsStep(BaseBookMyShowStep):
         observer = BookMyShowObserver()
         observation = await observer.collect(context.page)
         state.apply_observation(observation)
-        decision = select_seats(observation, state.constraints)
+        # Commit phase: the user picked exact seats from an explored option.
+        chosen_seats = context.input_data.get("chosen_seats")
+        if chosen_seats:
+            decision = select_named_seats(observation, list(chosen_seats), state.constraints)
+        else:
+            decision = select_seats(observation, state.constraints)
         if decision.status != SelectionStatus.SELECTED:
             state.execution_status = ExecutionStatus.BLOCKED
             state.failure = decision.reason
