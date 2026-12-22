@@ -19,6 +19,8 @@ class ContactDetailsStep(BaseBookMyShowStep):
     Stops immediately after successful submission.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "contact_details"

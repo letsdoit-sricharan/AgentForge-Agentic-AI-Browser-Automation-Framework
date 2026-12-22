@@ -18,6 +18,8 @@ class MonitorPaymentStep(BaseBookMyShowStep):
     Waits for user intervention (HITL) and detects success, failure, or timeout.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "monitor_payment"

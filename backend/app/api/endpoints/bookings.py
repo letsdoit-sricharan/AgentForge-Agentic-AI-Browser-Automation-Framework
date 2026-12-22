@@ -36,6 +36,7 @@ from app.browser_engine.implementations.playwright.playwright_browser import (
     PlaywrightBrowser,
 )
 from app.browser_engine.models.browser_options import BrowserOptions
+from app.plugin_framework.safety import approvals
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.interfaces.plugin_context import PluginContext
 from app.plugins.manager.plugin_manager import PluginManager
@@ -54,6 +55,9 @@ router = APIRouter()
 # In a production system this would be backed by Redis or a database.
 # ---------------------------------------------------------------------------
 _EXECUTION_STATE: dict[str, dict[str, Any]] = {}
+
+# Whether each submitted job is a dry run (fixed at submission time).
+_JOB_DRY_RUN: dict[str, bool] = {}
 
 # ---------------------------------------------------------------------------
 # Shared singleton infrastructure (created once at import time)
@@ -110,6 +114,14 @@ class BookingInput(BaseModel):
         None, description="Seating preference, e.g. 'front', 'back', 'any'."
     )
     ticket_count: int = Field(1, ge=1, le=10, description="Number of tickets to book.")
+    dry_run: bool = Field(
+        True,
+        description=(
+            "Default true: the job stops before the first irreversible step "
+            "(contact submission, payment, ticket). Set false AND approve the "
+            "job via POST /api/bookings/{request_id}/approve to go further."
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +171,11 @@ async def _execute_booking(request_id: str, booking_input: BookingInput) -> None
         orch_req = OrchestratedRequest(
             plugin_name="bookmyshow",
             workflow_name="booking_workflow",
-            input_data={"booking_request": bms_request, "request_id": request_id},
+            input_data={
+                "booking_request": bms_request,
+                "request_id": request_id,
+                "dry_run": booking_input.dry_run,
+            },
         )
 
         plugin_context = PluginContext(
@@ -278,9 +294,40 @@ async def submit_booking(
     ``GET /api/bookings/{request_id}`` to track progress.
     """
     request_id = str(uuid4())
+    _JOB_DRY_RUN[request_id] = booking.dry_run
     background_tasks.add_task(_execute_booking, request_id, booking)
     logger.info("Booking request queued", extra={"request_id": request_id})
     return BookingSubmittedResponse(request_id=request_id, status=BookingStatus.QUEUED)
+
+
+@router.post(
+    "/{request_id}/approve",
+    status_code=status.HTTP_200_OK,
+    summary="Approve irreversible steps for one job",
+    description=(
+        "Records an explicit approval for this job only. Irreversible steps "
+        "(contact submission, payment, ticket) run only for a job that was "
+        "submitted with dry_run=false and approved here."
+    ),
+    responses={
+        404: {"description": "No booking job found with the given request_id."},
+        409: {"description": "The job is a dry run; approval would have no effect."},
+    },
+)
+async def approve_booking(request_id: str) -> dict[str, Any]:
+    if request_id not in _JOB_DRY_RUN:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Booking job '{request_id}' not found.",
+        )
+    if _JOB_DRY_RUN[request_id]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This job is a dry run; it never runs irreversible steps.",
+        )
+    approvals.approve(request_id)
+    logger.info("Booking job approved", extra={"request_id": request_id})
+    return {"request_id": request_id, "approved": True}
 
 
 @router.get(

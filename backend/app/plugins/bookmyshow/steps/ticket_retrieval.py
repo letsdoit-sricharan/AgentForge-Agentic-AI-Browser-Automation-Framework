@@ -19,6 +19,8 @@ class TicketRetrievalStep(BaseBookMyShowStep):
     Workflow step: Extracts the final ticket details after successful payment.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "ticket_retrieval"

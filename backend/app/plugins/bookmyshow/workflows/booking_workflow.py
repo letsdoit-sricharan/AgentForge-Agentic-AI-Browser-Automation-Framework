@@ -40,9 +40,7 @@ from app.plugins.bookmyshow.steps.select_movie import SelectMovieStep
 from app.plugins.bookmyshow.steps.skip_food import SkipFoodStep
 from app.plugins.bookmyshow.steps.contact_details import ContactDetailsStep
 from app.plugins.bookmyshow.steps.verify_booking import VerifyBookingStep
-from app.plugins.bookmyshow.steps.generate_qr_payment import GenerateQRPaymentStep
-from app.plugins.bookmyshow.steps.monitor_payment import MonitorPaymentStep
-from app.plugins.bookmyshow.steps.ticket_retrieval import TicketRetrievalStep
+from app.plugin_framework.safety import block_reason
 from app.plugins.bookmyshow.validators.booking_validator import BookingValidator
 from app.plugins.bookmyshow.state.booking_state import (
     ExecutionStatus,
@@ -55,6 +53,23 @@ from app.core.artifacts import artifact_path
 logger = logging.getLogger(__name__)
 
 _SEP = "=" * 60
+
+# Consequential BookMyShow steps by name. A step with one of these names is
+# treated as irreversible even if it forgot to set ``irreversible = True``.
+_CONSEQUENTIAL_STEP_NAMES = frozenset(
+    {
+        "contact_details",
+        "select_payment",
+        "initiate_payment",
+        "generate_qr_payment",
+        "monitor_payment",
+        "ticket_retrieval",
+    }
+)
+
+
+def _is_irreversible(step) -> bool:
+    return bool(getattr(step, "irreversible", False)) or step.name in _CONSEQUENTIAL_STEP_NAMES
 
 
 class BookingWorkflow(Workflow):
@@ -71,8 +86,10 @@ class BookingWorkflow(Workflow):
         self._validator = BookingValidator()
         self._monitor = LLMWorkflowMonitor()
 
-        # Workflow steps in execution order
-        # STOP at ChooseSeatsStep — no payment, no login
+        # Workflow steps in execution order. Payment and ticket steps are
+        # deliberately NOT registered here. ContactDetailsStep is irreversible:
+        # the safety gate stops the run before it unless the job is approved
+        # and not a dry run (see app.plugin_framework.safety).
         self.add_step(OpenHomepageStep())
         self.add_step(SelectCityStep())
         self.add_step(SearchMovieStep())
@@ -84,9 +101,6 @@ class BookingWorkflow(Workflow):
         self.add_step(SkipFoodStep())
         self.add_step(ContactDetailsStep())
         self.add_step(VerifyBookingStep())
-        self.add_step(GenerateQRPaymentStep())
-        self.add_step(MonitorPaymentStep())
-        self.add_step(TicketRetrievalStep())
 
     @property
     def name(self) -> str:
@@ -157,38 +171,32 @@ class BookingWorkflow(Workflow):
         save_booking_state(context, booking_state)
 
         # ── Step execution ────────────────────────────────────────────
-        # Contact submission and every payment step stay outside autonomous
-        # execution. The step classes remain registered so the fixed sequence
-        # is still visible, and the loop halts before running them.
-        _HALT_BEFORE = {
-            "contact_details",
-            "verify_booking",
-            "select_payment",
-            "initiate_payment",
-            "generate_qr_payment",
-            "monitor_payment",
-            "ticket_retrieval",
-        }
-        _PAYMENT_STEPS = set(_HALT_BEFORE)
+        # Every irreversible step passes the safety gate. Without an approval
+        # for this job (or in dry run, the default) the run stops cleanly
+        # before the first irreversible step.
         _MAX_RECOVERY_ATTEMPTS = 2
 
         for step in self.steps:
-            if step.name in _HALT_BEFORE or booking_state.payment_boundary_reached:
+            reason = block_reason(step, context, irreversible=_is_irreversible(step))
+            if reason is not None or booking_state.payment_boundary_reached:
+                reason = reason or "payment boundary already reached"
                 booking_state.payment_boundary_reached = True
                 booking_state.execution_status = ExecutionStatus.STOPPED_BEFORE_PAYMENT
                 save_booking_state(context, booking_state)
                 msg = (
-                    "Autonomous execution stopped before contact submission and payment. "
+                    f"Stopped before irreversible step '{step.name}' ({reason}). "
                     "No contact details were submitted and no payment was started."
                 )
                 emit(WorkflowEventType.WORKFLOW_COMPLETED, message=msg)
-                logger.info("WORKFLOW_STOPPED_BEFORE_PAYMENT | %s", step.name)
+                logger.info("WORKFLOW_STOPPED_BEFORE_PAYMENT | %s | %s", step.name, reason)
                 return WorkflowResult(
                     success=True,
                     message=msg,
                     data={
                         "booking_state": booking_state.to_dict(),
                         "stopped_before_payment": True,
+                        "blocked_step": step.name,
+                        "blocked_reason": reason,
                     },
                 )
 
@@ -204,7 +212,7 @@ class BookingWorkflow(Workflow):
             # payment-boundary encounter already occurred during this step.
             can_attempt_recovery = (
                 not result.success
-                and step.name not in _PAYMENT_STEPS
+                and not _is_irreversible(step)
                 and not booking_state.payment_boundary_reached
                 and not (booking_state.consequential_action_taken and not consequential_before)
             )

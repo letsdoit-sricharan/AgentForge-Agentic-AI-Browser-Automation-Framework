@@ -163,8 +163,8 @@ M0 → M1 → M2 → M3 → M4 → M5 → M6 → M7
 | Module | Status | Tests | Notes |
 |---|---|---|---|
 | M0 | Done (awaiting review) | 351 passed, 2 skipped, 3 xfail (known bugs: M2, M7) | Lint baseline = real errors only; style rules + F841 tighten in M3. Action Library tests are print-style smoke tests: rewrite with asserts in M3. `InitiatePaymentStep` ignores `wait_for_payment_page` result (fix in M2/M3). |
-| M1 | Built, not yet run on GitHub (needs a push) | Local: 353 passed, 2 skipped, 3 xfail; network guard verified to fail a run that leaks | `.github/workflows/ci.yml`, Python 3.10 + 3.13, Chromium, no secrets. Network guard in `conftest.py`. Frontend CI deferred to M13 (no ESLint config, Node not installed locally). |
-| M2 | Not started | | |
+| M1 | Done | First GitHub run green (commit 53aa6f4); network guard verified to fail a run that leaks | `.github/workflows/ci.yml`, Python 3.10 + 3.13, Chromium, no secrets. Network guard in `conftest.py`. Frontend CI deferred to M13 (no ESLint config, Node not installed locally). |
+| M2 | Done (awaiting review) | 385 passed, 2 skipped, 2 xfail (M7 only); 31 new safety tests; former M2 known failure now passes | Gate in `app/plugin_framework/safety.py`, enforced inside every BookMyShow step (not only the orchestrator), so no caller can bypass it. Workflow also halts on known payment/contact/ticket step names if a flag is missing. Payment/ticket steps removed from `BookingWorkflow`. API: `dry_run` defaults true; `POST /api/bookings/{id}/approve`. Limits: approvals are in memory (M4 persists them); approval must arrive before the job reaches the step, since jobs can't pause yet (M12). |
 | M3 | Not started | | |
 | M4 | Not started | | |
 | M5 | Not started | | |

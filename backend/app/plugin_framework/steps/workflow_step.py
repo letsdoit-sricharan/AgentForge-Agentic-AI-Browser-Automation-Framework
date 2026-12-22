@@ -28,7 +28,14 @@ if TYPE_CHECKING:
 class WorkflowStep(ABC):
     """
     Abstract base class for all workflow steps.
+
+    Set ``irreversible = True`` on any step that spends money, submits
+    personal data or otherwise cannot be undone. Such steps are refused by
+    ``app.plugin_framework.safety`` unless the job is approved and not a
+    dry run.
     """
+
+    irreversible: bool = False
 
     @property
     @abstractmethod

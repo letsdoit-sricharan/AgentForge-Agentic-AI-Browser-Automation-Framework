@@ -21,6 +21,7 @@ import time
 from abc import abstractmethod
 
 from app.browser_engine.models.screenshot_options import ScreenshotOptions
+from app.plugin_framework.safety import ensure_allowed
 from app.plugin_framework.steps.step_result import StepResult
 from app.plugin_framework.steps.workflow_step import WorkflowStep
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
@@ -68,6 +69,10 @@ class BaseBookMyShowStep(WorkflowStep):
         """
         Execute the workflow step with structured logging and diagnostics.
         """
+        # Safety gate first: an irreversible step that is not approved for
+        # this job must not touch the page at all, whoever calls it.
+        ensure_allowed(self, context)
+
         step_name = self.name
         start = time.perf_counter()
 

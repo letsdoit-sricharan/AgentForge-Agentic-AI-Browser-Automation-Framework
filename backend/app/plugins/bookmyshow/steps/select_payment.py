@@ -16,6 +16,8 @@ class SelectPaymentStep(BaseBookMyShowStep):
     selects PhonePe, and verifies the handoff.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "select_payment"

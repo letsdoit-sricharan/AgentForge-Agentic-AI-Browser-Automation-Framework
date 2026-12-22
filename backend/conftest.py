@@ -21,10 +21,6 @@ KNOWN_FAILURES = {
     "test_sold_out_show_is_rejected_without_substitution": (
         "M7: selection returns 'selected' for a sold-out show"
     ),
-    "tests/functional/test_functional.py::TestPluginAndWorkflow::"
-    "test_workflow_stops_before_payment_as_documented": (
-        "M2: BookingWorkflow registers payment/ticket steps against the live site"
-    ),
 }
 
 

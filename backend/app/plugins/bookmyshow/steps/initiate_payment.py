@@ -33,6 +33,8 @@ class InitiatePaymentStep(BaseBookMyShowStep):
     Workflow step: initiate live payment handoff and stop on the payment interface.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "initiate_payment"

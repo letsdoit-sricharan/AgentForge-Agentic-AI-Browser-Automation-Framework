@@ -19,6 +19,8 @@ class GenerateQRPaymentStep(BaseBookMyShowStep):
     extracts the QR image and expiry, and emits PAYMENT_QR_READY.
     """
 
+    irreversible = True  # gated by app.plugin_framework.safety
+
     @property
     def name(self) -> str:
         return "generate_qr_payment"
