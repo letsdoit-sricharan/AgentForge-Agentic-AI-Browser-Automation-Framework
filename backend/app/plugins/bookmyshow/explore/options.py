@@ -41,8 +41,11 @@ def option_id(date: str | None, theatre: str, time: str) -> str:
 
 
 def _matches_request(candidate: Candidate, constraints: BookingConstraints) -> bool:
-    """Theatre, time, time window and (when shown) price: the policy's own rules."""
-    return show_satisfies(candidate, constraints)
+    """Bookable, and the firm theatre, time, window and (when shown) price hold.
+
+    A sold-out show never matches, even when it is the one asked for.
+    """
+    return candidate.available is not False and show_satisfies(candidate, constraints)
 
 
 def show_options(
@@ -92,10 +95,35 @@ def find_showtime(observation: BookingObservation, option: dict[str, Any]) -> Ca
     return found[0] if len(found) == 1 else None
 
 
-def inspection_order(options: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """Which seat maps to open: bookable shows, those matching the request first."""
+# Ranking alternatives: another theatre counts as this many minutes away.
+OTHER_THEATRE_MINUTES = 120
+
+
+def inspection_order(
+    options: list[dict[str, Any]], limit: int, constraints: BookingConstraints | None = None
+) -> list[dict[str, Any]]:
+    """Which seat maps to open: bookable shows, those matching the request
+    first, then the closest to what was asked (its time, its theatre).
+
+    With no time or theatre asked for, earlier shows come first.
+    """
+    wanted_time = parse_time_minutes(constraints.show_time.value) if constraints and constraints.show_time.value else None
+    wanted_theatre = _norm(constraints.theatre.value) if constraints and constraints.theatre.value else ""
+
+    def distance(option: dict[str, Any]) -> float:
+        minutes = parse_time_minutes(option["time"])
+        if wanted_time is None:
+            away = float(minutes or 0)
+        else:
+            away = float(abs(minutes - wanted_time)) if minutes is not None else 24 * 60.0
+        if wanted_theatre:
+            theatre = _norm(option["theatre"])
+            if wanted_theatre not in theatre and theatre not in wanted_theatre:
+                away += OTHER_THEATRE_MINUTES
+        return away
+
     bookable = [o for o in options if o["available"] is not False]
-    bookable.sort(key=lambda o: (not o["matches_request"], parse_time_minutes(o["time"]) or 0))
+    bookable.sort(key=lambda o: (not o["matches_request"], distance(o)))
     return bookable[: max(0, limit)]
 
 

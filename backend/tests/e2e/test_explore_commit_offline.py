@@ -72,10 +72,10 @@ async def test_explore_returns_the_real_options_and_selects_nothing(on_fixture_s
     matching = [(o["theatre"], o["time"]) for o in options if o["matches_request"]]
     assert matching == [(STAR.name, "07:30 PM")]
 
-    # Two seat maps: the matching show, then the earliest other bookable one
-    # (listed in page order).
+    # Two seat maps: the matching show, then the bookable one nearest to it
+    # (M15 finding 6; listed in page order).
     inspected = [o for o in options if o["seat_map"]]
-    assert [(o["theatre"], o["time"]) for o in inspected] == [(STAR.name, "07:30 PM"), (RGAL.name, "09:30 AM")]
+    assert [(o["theatre"], o["time"]) for o in inspected] == [(STAR.name, "07:30 PM"), (RGAL.name, "06:45 PM")]
     assert all(o["seat_map_error"] is None for o in options)
     for option in inspected:
         theatre = data.THEATRES[[t.name for t in data.THEATRES].index(option["theatre"])]

@@ -119,7 +119,7 @@ class CollectOptionsStep(BaseBookMyShowStep):
             raise RuntimeError("No show with both a theatre and a time was observed.")
 
         ticket_count = int(state.constraints.ticket_count or 1)
-        to_inspect = inspection_order(options, max_seat_maps(context))
+        to_inspect = inspection_order(options, max_seat_maps(context), state.constraints)
         logger.info(
             "  [collect_options] %d show(s) listed; opening %d seat map(s)",
             len(options),

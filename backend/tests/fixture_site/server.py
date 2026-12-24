@@ -14,6 +14,17 @@ Pages:
     /seat-layout/<code>/<session>              ticket count + seat canvas
     /api/seat-layout/<session>.json            seat data the canvas loads
 
+Variants (``FixtureSite(variant=...)`` or ``site.variant = ...``) break the
+pages the way real sites change, for the evaluation (M15):
+
+    "popup"            a "Get notified" overlay covers the city home until
+                       "Not now" is clicked
+    "popup_custom"     the same overlay, closed only by "Continue browsing"
+                       (no dismiss word a rule would recognise)
+    "renamed_search"   the search box trigger is relabelled ("Find movies,
+                       events and more"), so the plugin's selector misses it
+    "down"             every page answers 503 Service Unavailable
+
 Use it from a test with ``FixtureSite`` (a context manager), or by hand:
 ``python -m tests.fixture_site`` from ``backend/``.
 """
@@ -44,6 +55,16 @@ _BUY_RE = re.compile(r"^/buytickets/([a-z0-9-]+)/movie-([a-z]+)-(ET\d{5})-MT/(\d
 _SEAT_RE = re.compile(r"^/seat-layout/(ET\d{5})/([A-Z]{4}-\d{8}-\d{4}[AP]M)/?$")
 _SEAT_API_RE = re.compile(r"^/api/seat-layout/([A-Z]{4}-\d{8}-\d{4}[AP]M)\.json$")
 _CITY_RE = re.compile(r"^/explore/home/([a-z-]+)/?$")
+
+VARIANTS = ("", "popup", "popup_custom", "renamed_search", "down")
+
+_PROMO = """<div class="overlay promo" role="dialog" aria-modal="true" aria-label="Notifications"
+  style="z-index:50">
+  <div class="sheet">
+    <p>Get notified when new movies open for booking near you.</p>
+    <button type="button" onclick="this.closest('.promo').remove()">{label}</button>
+  </div>
+</div>"""
 
 
 def _e(value: object) -> str:
@@ -82,15 +103,18 @@ def _page(title: str, page: str, body: str, page_data: dict | None = None) -> st
 """
 
 
-def _header(city_slug: str | None) -> str:
+def _header(city_slug: str | None, variant: str = "") -> str:
     city = data.CITIES.get(city_slug or "", "")
     city_link = (
         f'<a class="city-link" href="/explore/home/{_e(city_slug)}">{_e(city)}</a>' if city else ""
     )
+    label = (
+        "Find movies, events and more"
+        if variant == "renamed_search"
+        else "Search for Movies, Events, Plays, Sports and Activities"
+    )
     search = (
-        '<div class="search-trigger" role="button" tabindex="0" '
-        'aria-label="Search for Movies, Events, Plays, Sports and Activities">'
-        "Search for Movies, Events, Plays, Sports and Activities</div>"
+        f'<div class="search-trigger" role="button" tabindex="0" aria-label="{label}">{label}</div>'
         if city
         else ""
     )
@@ -112,8 +136,11 @@ def _city_icon(name: str) -> str:
 class FixtureSite:
     """The fixture site on a local port, in a background thread."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 0, today: date | None = None) -> None:
+    def __init__(
+        self, host: str = "127.0.0.1", port: int = 0, today: date | None = None, variant: str = ""
+    ) -> None:
         self.today = today or date.today()
+        self.variant = variant
         self.requests: list[str] = []
         site = self
 
@@ -167,8 +194,12 @@ class FixtureSite:
 
     def route(self, path: str) -> tuple[int, str, str]:
         html_type = "text/html; charset=utf-8"
+        if self.variant not in VARIANTS:
+            raise ValueError(f"unknown variant {self.variant!r}")
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
+        if self.variant == "down":
+            return 503, html_type, _page("Service unavailable", "down", "<h1>Service unavailable</h1>")
         if path == "/":
             return 200, html_type, self.home()
         if m := _CITY_RE.match(path):
@@ -229,7 +260,10 @@ class FixtureSite:
             f'<small>{_e(m.genres)}</small></a>'
             for m in data.MOVIES
         )
-        body = f"""{_header(city)}
+        promo = ""
+        if self.variant in ("popup", "popup_custom"):
+            promo = _PROMO.replace("{label}", "Not now" if self.variant == "popup" else "Continue browsing")
+        body = f"""{_header(city, self.variant)}
 <main>
   <p class="section-title">Recommended Movies</p>
   <div class="cards">{cards}</div>
@@ -239,7 +273,8 @@ class FixtureSite:
     <input type="text" placeholder="Search for Movies, Events, Plays, Sports and Activities" autocomplete="off">
     <div id="search-results"></div>
   </div>
-</div>"""
+</div>
+{promo}"""
         movies = [
             {"title": m.title, "href": f"/movies/{city}/{m.slug}/{m.code}"} for m in data.MOVIES
         ]

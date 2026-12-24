@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from enum import Enum
 
 from app.plugins.bookmyshow.state.booking_state import (
@@ -240,13 +241,32 @@ def _money(value: float) -> str:
     return f"₹{value:g}"
 
 
+# "Around 9 pm": a show this many minutes either side still fits.
+SOFT_TIME_MINUTES = 90
+
+
+def _near(preference: str, candidate: Candidate) -> bool:
+    wanted, minutes = parse_time_minutes(preference), _show_minutes(candidate)
+    if wanted is None or minutes is None:
+        return _time_matches(preference, candidate)
+    return abs(minutes - wanted) <= SOFT_TIME_MINUTES
+
+
 def show_satisfies(candidate: Candidate, constraints: BookingConstraints) -> bool:
-    """Whether one listed show meets every showtime constraint (availability aside)."""
+    """Whether one listed show meets the request's showtime constraints (availability aside).
+
+    A firm time must be the show's time; a soft one ("around 9 pm") accepts
+    shows within ``SOFT_TIME_MINUTES``. A soft theatre ("PVR if possible")
+    never rules a show out. Within what fits, shows are ranked by closeness
+    (see ``explore.options.inspection_order``).
+    """
     theatre = _value(constraints.theatre)
     time = _value(constraints.show_time)
-    if theatre and not _theatre_matches(theatre, candidate):
+    if theatre and constraints.theatre.hardness == Hardness.HARD and not _theatre_matches(theatre, candidate):
         return False
-    if time and not _time_matches(time, candidate):
+    if time and constraints.show_time.hardness == Hardness.HARD and not _time_matches(time, candidate):
+        return False
+    if time and constraints.show_time.hardness == Hardness.SOFT and not _near(time, candidate):
         return False
     return _in_window(candidate, constraints) and _price_ok(candidate, constraints, unknown_ok=True)
 
@@ -564,6 +584,10 @@ class TitleMatch:
         return _OUTCOMES.get(self.status, Outcome.NOT_EVALUATED)
 
 
+# How close a misspelt title must be to a shown one to ask "did you mean".
+CLOSE_TITLE = 0.8
+
+
 def _title_words(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]", " ", (text or "").lower())).strip()
 
@@ -573,7 +597,8 @@ def match_movie_title(results: list[str], wanted: str) -> TitleMatch:
 
     ``results`` are the suggestion texts (title on the first line). Two exact
     titles, or no exact title and several containing the name, is a question;
-    no title containing the name is unavailable.
+    so is a title that is only close to the name (a misspelling: "did you
+    mean"). No title containing or close to the name is unavailable.
     """
     target = _title_words(wanted)
     titles = [(i, _title_words((text or "").strip().split("\n")[0])) for i, text in enumerate(results) if text]
@@ -584,6 +609,15 @@ def match_movie_title(results: list[str], wanted: str) -> TitleMatch:
     found = exact or [i for i, title in titles if target in title]
     options = [" - ".join(line.strip() for line in (results[i] or "").strip().split("\n") if line.strip()) for i in found]
     if not found:
+        close = [i for i, title in titles if SequenceMatcher(None, target, title).ratio() >= CLOSE_TITLE]
+        if close:
+            options = [" - ".join(line.strip() for line in (results[i] or "").strip().split("\n") if line.strip()) for i in close]
+            return TitleMatch(
+                SelectionStatus.AMBIGUOUS,
+                f"No movie is called '{wanted}'. Did you mean one of these?",
+                options=options,
+                indices=close,
+            )
         shown = ", ".join(title for _, title in titles[:8])
         return TitleMatch(
             SelectionStatus.UNAVAILABLE,

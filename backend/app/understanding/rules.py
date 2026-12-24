@@ -215,7 +215,15 @@ _TWO = re.compile(
 )
 
 
+# "200 rupees a ticket", "₹180 per seat", "each ticket": a price, not a count.
+_PER_TICKET = re.compile(
+    r"(?:\d\s*|\b(?:rupees?|rs\.?|inr|bucks)\s+)(?:a|an|per|each)\s+(?:ticket|seat)\b"
+    r"|\b(?:per|each)\s+(?:ticket|seat)\b"
+)
+
+
 def _ticket_counts(low: str, expecting: Optional[str]) -> list[int]:
+    low = _PER_TICKET.sub(" ", low)
     counts: list[int] = []
     for pattern in _COUNT_PATTERNS:
         for match in pattern.finditer(low):
@@ -499,6 +507,31 @@ def _theatre(text: str) -> tuple[Optional[str], Optional[str], tuple[int, int]]:
     return None, None, (0, 0)
 
 
+_AT_NAME = re.compile(r"\b(?i:at)\s+([A-Z][\w'&.-]*(?:\s+[A-Z][\w'&.-]*){0,3})")
+
+
+def _theatre_at(text: str) -> tuple[Optional[str], Optional[str], tuple[int, int]]:
+    """A capitalised name after "at" ("at Galaxy", "at Marina Mall") that is
+    not a city, a day or a time: a theatre that is not a known chain."""
+    for match in _AT_NAME.finditer(text):
+        after = text[match.start(1):].lower()
+        if any(re.match(rf"{re.escape(alias)}\b", after) for alias in CITY_ALIASES):
+            continue  # "at Navi Mumbai" is a city
+        words = []
+        for word in match.group(1).split():
+            word = word.rstrip(".,!?;")
+            if not word or word.lower() in _THEATRE_STOP or word.lower() in _OPENING_WORDS:
+                break
+            words.append(word)
+        name = " ".join(words)
+        if not name:
+            continue
+        end = match.start(1) + len(name)
+        low = text.lower()
+        return name, "soft" if _is_soft(low, match.start(), end) else "hard", (match.start(), end)
+    return None, None, (0, 0)
+
+
 _TITLE_STARTERS = [
     r"\b(?:tickets?|seats?)\s+(?:for|to|of)\s+(?:the\s+(?:movie|film)\s+)?",
     r"\b(?:watch|see|catch)\s+(?:the\s+(?:movie|film)\s+)?",
@@ -536,6 +569,18 @@ def _movie(text: str, today: date) -> tuple[Optional[str], tuple[int, int]]:
             title = _clean_title(opening.group(1), today)
             if title:
                 return title, opening.span(1)
+    # A list of slots, typed in lower case: "the lost orbit, chennai, tomorrow, 3".
+    if text.count(",") >= 2:
+        position = 0
+        for item in text.split(","):
+            start = position + len(item) - len(item.lstrip())
+            position += len(item) + 1
+            words = item.split()
+            if not words or words[0].lower() in _OPENING_WORDS or re.search(r"\d", item):
+                continue
+            title = _clean_title(item, today)
+            if title:
+                return title, (start, start + len(item.strip()))
     return None, (0, 0)
 
 
@@ -590,6 +635,10 @@ def parse_rules(text: str, today: date, *, expecting: Optional[str] = None) -> T
     outside = low[: movie_span[0]] + " " * (movie_span[1] - movie_span[0]) + low[movie_span[1]:]
 
     theatre, theatre_hardness, theatre_span = _theatre(fixed)
+    if not theatre:
+        # Not inside the title ("Breakfast at Tiffany's").
+        blanked = fixed[: movie_span[0]] + " " * (movie_span[1] - movie_span[0]) + fixed[movie_span[1]:]
+        theatre, theatre_hardness, theatre_span = _theatre_at(blanked)
     if theatre:
         outside = outside[: theatre_span[0]] + " " * (theatre_span[1] - theatre_span[0]) + outside[theatre_span[1]:]
         draft.preferred_theatre = theatre

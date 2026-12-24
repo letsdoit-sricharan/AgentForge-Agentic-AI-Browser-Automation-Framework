@@ -54,7 +54,7 @@ BOOKMYSHOW_MANIFEST = PluginManifest(
         "movie", "movies", "film", "films", "cinema", "cinemas", "theatre", "theater", "multiplex",
         "showtime", "showtimes", "showing", "shows", "screening", "screenings", "playing",
         "now showing", "premiere", "theatres", "theaters", "seats available", "tickets available", "imax", "matinee", "tickets", "ticket", "seats",
-        "bookmyshow", "pvr", "inox", "watch",
+        "bookmyshow", "pvr", "inox", "watch", "tix", "tkts",
     ),
     examples=(
         "Book 2 tickets for Dune in Mumbai tomorrow",

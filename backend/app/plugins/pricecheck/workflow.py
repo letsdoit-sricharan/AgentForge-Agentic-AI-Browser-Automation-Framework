@@ -5,6 +5,9 @@ is no irreversible step, and nothing is added to a cart.
 
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
+
 from app.core.config import settings
 from app.plugin_framework.errors import BROWSER_ERRORS
 from app.plugin_framework.safety import ensure_allowed
@@ -108,6 +111,42 @@ def summary(query: PriceQuery, found: list[dict], matches: list[dict]) -> str:
     return f"Cheapest match: {best['name']} at ₹{best['price']:,.0f} ({stock}); {len(matches)} match(es)."
 
 
+def _close_word(word: str, name_words: list[str]) -> bool:
+    return any(w.startswith(word) or SequenceMatcher(None, word, w).ratio() >= 0.8 for w in name_words)
+
+
+async def closest_products(context: WorkflowContext, query: PriceQuery) -> dict | None:
+    """No product for the words as typed (a typo?): search again leaving one
+    word out at a time, and keep only products whose name has every typed
+    word or one very close to it ("cabel" ~ "cable"). Read-only, like the
+    lookup; None when nothing close is found."""
+    words = re.findall(r"[a-z0-9]+", query.product.lower())
+    if len(words) < 2:
+        return None
+    page = StorePage(context.page)
+    for left_out in sorted(range(len(words)), key=lambda i: -len(words[i]))[:4]:
+        shorter = " ".join(w for i, w in enumerate(words) if i != left_out)
+        try:
+            await page.search(shorter)
+            read = await page.read_results()
+        except BROWSER_ERRORS:
+            return None
+        found = [
+            item for item in read["items"]
+            if all(_close_word(w, re.findall(r"[a-z0-9]+", item["name"].lower())) for w in words)
+        ]
+        if found:
+            matches = sorted(
+                (item for item in found
+                 if item["price"] is not None
+                 and (query.max_price is None or item["price"] <= query.max_price)
+                 and (item["in_stock"] or not query.in_stock_only)),
+                key=lambda item: item["price"],
+            )
+            return {"found": found, "matches": matches}
+    return None
+
+
 class LookupWorkflow(Workflow):
     def __init__(self) -> None:
         super().__init__()
@@ -157,7 +196,14 @@ class LookupWorkflow(Workflow):
                 )
             emit(WorkflowEventType.TASK_COMPLETED, step.name, result.message)
         check = context.state["price_check"]
+        closest = None
+        if not check["found"]:
+            closest = await closest_products(context, query)
+            if closest is not None:
+                check = closest
         message = summary(query, check["found"], check["matches"])
+        if closest is not None:
+            message = f"Nothing is called '{query.product}'; closest names: {message}"
         emit(WorkflowEventType.WORKFLOW_COMPLETED, message=message)
         return WorkflowResult(
             success=True,
@@ -167,6 +213,7 @@ class LookupWorkflow(Workflow):
                 "found": check["found"],
                 "matches": check["matches"],
                 "cheapest": check["matches"][0] if check["matches"] else None,
+                "closest_names": closest is not None,
                 "recoveries": recoveries,
             },
         )

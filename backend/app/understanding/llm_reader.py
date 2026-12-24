@@ -104,6 +104,12 @@ def _time(value: Optional[str]) -> Optional[str]:
     return rules.format_minutes(minutes) if explicit else None
 
 
+def _says_a_clock_time(quote: Optional[str]) -> bool:
+    """Whether the user's words name a clock time ("7:30", "9 pm", "noon"),
+    not only a part of the day ("evening")."""
+    return bool(quote and re.search(r"\d|\bnoon\b|\bmidnight\b", quote, re.IGNORECASE))
+
+
 def reading_to_draft(reading: LLMReading, message: str, today: date) -> TaskDraft:
     """Keep only what the user said; compute dates and times in code."""
     draft = TaskDraft()
@@ -169,11 +175,12 @@ def reading_to_draft(reading: LLMReading, message: str, today: date) -> TaskDraf
             draft.earliest_time = rules.format_minutes(window[0])
             if window[1] is not None:
                 draft.latest_time = rules.format_minutes(window[1])
-        elif _time(value.value):
+        elif _time(value.value) and _says_a_clock_time(quote):
             setattr(draft, slot, _time(value.value))
 
     pref = reading.preferred_time
-    if pref.value and _grounded(pref, message):
+    pref_quote = _grounded(pref, message)
+    if pref.value and pref_quote:
         found = ruled.get("preferred", []) + [v for v in ruled.get("soft", []) if v not in ruled.get("preferred", [])]
         if len(found) == 1:
             draft.preferred_time = rules.format_minutes(found[0])
@@ -181,7 +188,7 @@ def reading_to_draft(reading: LLMReading, message: str, today: date) -> TaskDraf
             draft.ambiguous["preferred_time"] = [
                 Choice(label=rules.format_minutes(v), value=rules.format_minutes(v)) for v in found
             ]
-        elif _time(pref.value):
+        elif _time(pref.value) and _says_a_clock_time(pref_quote):
             draft.preferred_time = _time(pref.value)
         if draft.preferred_time or "preferred_time" in draft.ambiguous:
             soft = reading.time_is_preference or any(v in ruled.get("soft", []) for v in found)

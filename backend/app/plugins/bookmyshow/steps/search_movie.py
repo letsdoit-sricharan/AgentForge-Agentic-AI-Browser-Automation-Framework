@@ -66,7 +66,11 @@ class SearchMovieStep(BaseBookMyShowStep):
         await save_screenshot(page.page, "04_search_box.png")
 
         logger.info("Waiting for suggestions")
-        await page.wait_for_search_results()
+        try:
+            await page.wait_for_search_results()
+        except RuntimeError:
+            if not await page.search_again(request.movie):
+                raise
         
         await save_screenshot(page.page, "05_search_results.png")
 

@@ -36,6 +36,23 @@ from app.plugins.bookmyshow.selection.policy import (
 logger = logging.getLogger(__name__)
 
 
+# The site relabelled its search trigger: click the one button in the page
+# header whose label or text speaks of searching or finding. Read-only: it
+# only opens the search box.
+_CLICK_OTHER_SEARCH_TRIGGER = """
+() => {
+  const header = document.querySelector('header') || document.body;
+  const words = /\\b(search|find)\\b/i;
+  const found = Array.from(header.querySelectorAll('[role="button"], button')).filter(
+    (el) => words.test(el.getAttribute('aria-label') || '') || words.test(el.textContent || '')
+  );
+  if (found.length !== 1) return false;
+  found[0].dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}));
+  return true;
+}
+"""
+
+
 def _title_key(text: str) -> str:
     """Lower case, letters and digits separated by single spaces (as the click script compares)."""
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]", " ", (text or "").lower())).strip()
@@ -87,20 +104,25 @@ class MoviePage(BasePage):
         # Step 4: Wait for the search trigger to be attached and stable
         from app.actions import WaitClickableAction
         search_btn = self.page.locator('div[aria-label*="Search for Movies"]').first()
+        found = True
         try:
-            await WaitClickableAction(locator=search_btn, timeout=15_000).execute(self.page)
+            await WaitClickableAction(locator=search_btn, timeout=10_000).execute(self.page)
             logger.debug("search: trigger is clickable")
         except Exception as e:
-            logger.warning("search: WaitClickableAction failed, continuing: %s", e)
+            found = False
+            logger.warning("search: the usual search trigger is missing (%s); looking for another", e)
 
         # Step 5: BookMyShow-specific click workaround
         # Standard Playwright .click() is silently ignored by React SPA on this element.
         # Using MouseEvent dispatch is the only reliable approach for this specific widget.
         logger.debug("search: dispatching MouseEvent on trigger (BMS SPA workaround)")
         await asyncio.sleep(2.0)
-        await search_btn.evaluate(
-            "el => el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}))"
-        )
+        if found:
+            await search_btn.evaluate(
+                "el => el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window}))"
+            )
+        elif not await self.page.evaluate(_CLICK_OTHER_SEARCH_TRIGGER):
+            raise RuntimeError(f"No search box trigger was found on the page. URL: {self.page.url}")
 
         # Step 6: Wait for a visible input element to confirm modal is mounted
         input_visible = await self._wait_for_visible_input(timeout_sec=10.0)
@@ -159,19 +181,38 @@ class MoviePage(BasePage):
         results = await self.page.evaluate(script)
         return [str(r) for r in results] if isinstance(results, list) else []
 
-    async def wait_for_search_results(self) -> None:
+    async def search_again(self, movie: str) -> bool:
+        """No suggestion for the full title (a typo?): type its longest word,
+        then its first word, into the open search box. True once any
+        suggestion shows; the caller still decides which one, if any, it is."""
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", movie) if len(w) >= 4]
+        queries = list(dict.fromkeys(sorted(words, key=len, reverse=True)[:1] + words[:1]))
+        for query in queries:
+            if query.lower() == movie.lower():
+                continue
+            box = self.page.locator("input:visible").first()
+            await FillAction(locator=box, text=query).execute(self.page)
+            logger.info("search: nothing for '%s'; trying '%s'", movie, query)
+            try:
+                await self.wait_for_search_results(timeout_sec=5.0)
+                return True
+            except RuntimeError:
+                continue
+        return False
+
+    async def wait_for_search_results(self, timeout_sec: float = 10.0) -> None:
         """
         Wait until at least one search suggestion appears.
         Polls with deadline — no fixed sleep.
         """
-        deadline = asyncio.get_event_loop().time() + 10.0
+        deadline = asyncio.get_event_loop().time() + timeout_sec
         while asyncio.get_event_loop().time() < deadline:
             results = await self.get_search_results()
             if results:
                 logger.debug("search results appeared (%d items)", len(results))
                 return
             await asyncio.sleep(0.3)
-        raise RuntimeError("Search suggestions did not appear within 10s.")
+        raise RuntimeError(f"Search suggestions did not appear within {timeout_sec:g}s.")
 
     async def select_movie(self, movie_name: str, answer: str | None = None) -> TitleMatch:
         """
