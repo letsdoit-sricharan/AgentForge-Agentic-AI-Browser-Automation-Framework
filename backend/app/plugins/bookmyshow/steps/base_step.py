@@ -86,6 +86,15 @@ class BaseBookMyShowStep(WorkflowStep):
         """Return why the step's effect is missing, or None if it is there."""
         return None
 
+    async def goal_reached(self, context: WorkflowContext) -> bool | None:
+        """Always None: a repair is confirmed by rerunning the step.
+
+        BookMyShow steps record what they read (city, movie, show, seats) in
+        the booking state while they run, so seeing their effect on the page
+        is not enough; the step itself has to run to completion.
+        """
+        return None
+
     async def _perform_with_timeout(self, context: WorkflowContext) -> StepResult | bool | None:
         if self.timeout_seconds is None:
             return await self.perform(context)

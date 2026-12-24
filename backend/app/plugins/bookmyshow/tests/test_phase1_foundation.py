@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.llm_monitor import RecoveryAction
+from tests.recovery.doubles import StubEngine
 from app.browser_engine.exceptions.browser_errors import RecoverableError
 from app.understanding import parse_rules
 from app.plugin_framework.steps.step_result import StepResult
@@ -734,22 +734,17 @@ async def test_booking_workflow_halts_before_payment_and_refuses_skip_step() -> 
     assert state.payment_boundary_reached is True
     assert state.execution_status == ExecutionStatus.STOPPED_BEFORE_PAYMENT
 
-    # SKIP_STEP from monitor must NOT mark a failed step as succeeded
+    # A recovery that claims success without a verified step result must
+    # NOT mark a failed step as succeeded (the old SKIP_STEP hole).
     class _FailStep:
         name = "choose_show"
 
         async def execute(self, context: WorkflowContext) -> StepResult:
             return StepResult(success=False, message="Showtime unmet")
 
-    class _SkipMonitor:
-        async def analyze_failure_and_recover(self, page: Any, step_name: str, err: str) -> RecoveryAction:
-            return RecoveryAction(action="SKIP_STEP", reasoning="Try skipping", confidence=0.9)
-
-        async def execute_recovery(self, page: Any, action: RecoveryAction) -> bool:
-            return True
-
+    claiming = StubEngine(claim=True)
     wf2 = BookingWorkflow()
-    wf2._monitor = _SkipMonitor()  # type: ignore[assignment]
+    wf2.recovery_engine_factory = lambda: claiming
     wf2.clear_steps()
     wf2.add_step(_FailStep())
 
@@ -763,6 +758,7 @@ async def test_booking_workflow_halts_before_payment_and_refuses_skip_step() -> 
     assert res2.success is False
     assert res2.data["booking_state"]["execution_status"] == ExecutionStatus.FAILED.value
     assert "choose_show" in res2.message
+    assert claiming.calls == ["choose_show"]
 
 
 @pytest.mark.asyncio
@@ -891,8 +887,6 @@ async def test_choose_date_fails_when_date_missing_and_state_serializes_cleanly(
 @pytest.mark.asyncio
 async def test_booking_workflow_skips_recovery_after_consequential_action() -> None:
     req = BookingRequest(city="Chennai", movie="Coolie", show_date=date(2026, 8, 15), ticket_count=1)
-    monitor_calls = 0
-
     class _ConsequentialFailStep:
         name = "choose_show"
 
@@ -905,18 +899,11 @@ async def test_booking_workflow_skips_recovery_after_consequential_action() -> N
             state.consequential_action_taken = True
             return StepResult(success=False, message="Postcondition failed after click")
 
-    class _CountingMonitor:
-        async def analyze_failure_and_recover(self, page: Any, step_name: str, err: str) -> RecoveryAction:
-            nonlocal monitor_calls
-            monitor_calls += 1
-            return RecoveryAction(action="RETRY", reasoning="Retry", confidence=0.8)
-
-        async def execute_recovery(self, page: Any, action: RecoveryAction) -> bool:
-            return True
+    engine = StubEngine(rerun=True)
 
     step = _ConsequentialFailStep()
     wf = BookingWorkflow()
-    wf._monitor = _CountingMonitor()  # type: ignore[assignment]
+    wf.recovery_engine_factory = lambda: engine
     wf.clear_steps()
     wf.add_step(step)
 
@@ -929,4 +916,4 @@ async def test_booking_workflow_skips_recovery_after_consequential_action() -> N
     res = await wf.execute(ctx)
     assert res.success is False
     assert step.attempts == 1
-    assert monitor_calls == 0
+    assert engine.calls == []

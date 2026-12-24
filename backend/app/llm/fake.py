@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from pydantic import BaseModel
 
@@ -16,6 +16,7 @@ class FakeCall:
     schema: type[BaseModel]
     system: str
     user: str
+    images: tuple[bytes, ...] = ()
 
 
 class FakeLLMClient(LLMClient):
@@ -40,8 +41,10 @@ class FakeLLMClient(LLMClient):
         self.calls: list[FakeCall] = []
         self._tokens = (prompt_tokens, completion_tokens)
 
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
-        self.calls.append(FakeCall(schema, system, user))
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
+        self.calls.append(FakeCall(schema, system, user, tuple(images)))
         if not self._replies:
             raise AssertionError(f"FakeLLMClient {self.name!r} has no scripted reply left.")
         reply = self._replies.pop(0)

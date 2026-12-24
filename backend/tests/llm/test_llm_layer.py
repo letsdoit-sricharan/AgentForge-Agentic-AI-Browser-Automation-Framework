@@ -150,7 +150,7 @@ async def test_failed_calls_count_against_the_budget():
 
 async def test_a_failure_without_reported_usage_costs_one_call():
     class Silent(DisabledClient):
-        async def complete_json(self, schema, *, system, user):
+        async def complete_json(self, schema, *, system, user, images=()):
             raise LLMUnavailable("down")  # usage=None
 
     client = BudgetedClient(Silent(), LLMBudget(max_calls=5, max_tokens=10))

@@ -51,7 +51,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     load_booking_state,
     save_booking_state,
 )
-from app.agent.llm_monitor import LLMWorkflowMonitor
+from app.recovery import RecoveryEngine
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,9 @@ class BookingWorkflow(Workflow):
         super().__init__()
 
         self._validator = BookingValidator()
-        self._monitor = LLMWorkflowMonitor()
+        #: Builds the recovery engine for one run (its own LLM budget). Tests
+        #: replace it.
+        self.recovery_engine_factory = lambda: RecoveryEngine.for_job("bookmyshow")
         for step in self._build_steps():
             self.add_step(step)
 
@@ -225,11 +227,10 @@ class BookingWorkflow(Workflow):
         # Every irreversible step passes the safety gate. Without an approval
         # for this job (or in dry run, the default) the run stops cleanly
         # before the first irreversible step.
-        _MAX_RECOVERY_ATTEMPTS = 2
-        # One monitor per run, so each job gets its own LLM budget. Test
-        # doubles without ``for_job`` are used as they are.
-        for_job = getattr(self._monitor, "for_job", None)
-        monitor = for_job() if callable(for_job) else self._monitor
+        # One recovery engine per run, so each job gets its own LLM budget
+        # and recovery caps (app.recovery).
+        recovery = self.recovery_engine_factory()
+        recoveries: list[dict] = []
 
         for index, step in enumerate(self.steps):
             if index < resume_from:
@@ -329,83 +330,53 @@ class BookingWorkflow(Workflow):
                 and not (booking_state.consequential_action_taken and not consequential_before)
             )
 
-            # ── LLM recovery loop (non-payment, pre-consequential steps only) ──
+            # ── Recovery (non-payment, pre-consequential steps only) ──
+            # The engine refuses irreversible steps itself as well; code, not
+            # the LLM, confirms a repair (app.recovery.engine).
             if can_attempt_recovery:
-                recovery_attempts = 0
-
-                while not result.success and recovery_attempts < _MAX_RECOVERY_ATTEMPTS:
-                    if booking_state.payment_boundary_reached or (
-                        booking_state.consequential_action_taken and not consequential_before
-                    ):
-                        break
-                    recovery_attempts += 1
-                    logger.warning(
-                        "Step '%s' failed (attempt %d/%d): %s — invoking LLM monitor.",
-                        step.name, recovery_attempts, _MAX_RECOVERY_ATTEMPTS, result.message,
-                    )
-
-                    # Ask LLM (or heuristic fallback) for a recovery action
-                    recovery = await monitor.analyze_failure_and_recover(
-                        context.page, step.name, result.message
-                    )
-
+                emit(
+                    WorkflowEventType.STEP_RECOVERY_ATTEMPTED,
+                    task_name=step.name,
+                    message=f"Step failed ({result.message}); trying to recover.",
+                )
+                outcome = await recovery.recover(step, context, result, irreversible=False)
+                if outcome.attempted:
+                    recoveries.append(outcome.to_dict())
+                acted_during_recovery = (
+                    booking_state.payment_boundary_reached
+                    or (booking_state.consequential_action_taken and not consequential_before)
+                )
+                if outcome.recovered and outcome.result is not None and not acted_during_recovery:
+                    result = outcome.result
                     emit(
-                        WorkflowEventType.STEP_RECOVERY_ATTEMPTED,
+                        WorkflowEventType.STEP_RECOVERY_SUCCEEDED,
                         task_name=step.name,
-                        message=(
-                            f"[{recovery.action}] {recovery.reasoning} "
-                            f"(confidence={recovery.confidence:.0%})"
-                        ),
+                        message=f"Recovered ({outcome.source}): {outcome.reason}",
                     )
-                    logger.info(
-                        "LLM recovery decision: action=%s target='%s' confidence=%.2f",
-                        recovery.action, recovery.target_text_or_selector, recovery.confidence,
-                    )
-
-                    # Hard ABORT — no retry possible
-                    if recovery.action == "ABORT":
-                        emit(
-                            WorkflowEventType.STEP_RECOVERY_FAILED,
-                            task_name=step.name,
-                            message=f"LLM determined failure is unrecoverable: {recovery.reasoning}",
-                        )
-                        break  # exit inner loop; handled by outer failure block below
-
-                    # SKIP_STEP cannot satisfy a failed postcondition.
-                    if recovery.action == "SKIP_STEP":
-                        emit(
-                            WorkflowEventType.STEP_RECOVERY_FAILED,
-                            task_name=step.name,
-                            message=(
-                                "SKIP_STEP was refused because the step postcondition "
-                                f"is still unmet: {recovery.reasoning}"
-                            ),
-                        )
-                        break
-
-                    # DISMISS_MODAL / CLICK_ELEMENT / RETRY — execute then retry step
-                    applied = await monitor.execute_recovery(context.page, recovery)
-                    if not applied:
-                        logger.warning("Recovery action '%s' could not be applied.", recovery.action)
-                        # Try next recovery attempt with fresh page state
-                        continue
-
-                    # Retry the step once after recovery
-                    result = await step.execute(context)
-                    if result.success:
-                        emit(
-                            WorkflowEventType.STEP_RECOVERY_SUCCEEDED,
-                            task_name=step.name,
-                            message=f"Step recovered after '{recovery.action}': {recovery.reasoning}",
-                        )
-                        break
-                    # else: loop continues for next recovery attempt
-
-                if not result.success:
+                else:
                     emit(
                         WorkflowEventType.STEP_RECOVERY_FAILED,
                         task_name=step.name,
-                        message=f"Step could not be recovered after {recovery_attempts} attempt(s).",
+                        message=f"Not recovered: {outcome.reason}",
+                    )
+                # A rerun may also end in a question for the user.
+                if getattr(result, "status", None) is StepStatus.NEEDS_INPUT:
+                    booking_state.execution_status = ExecutionStatus.BLOCKED
+                    booking_state.failure = None
+                    save_booking_state(context, booking_state)
+                    emit(WorkflowEventType.WORKFLOW_NEEDS_INPUT, task_name=step.name, message=result.question)
+                    return WorkflowResult(
+                        success=False,
+                        message=f"Needs input at step '{step.name}': {result.question}",
+                        data={
+                            **self._extra_data(context),
+                            "booking_state": booking_state.to_dict(),
+                            "needs_input": True,
+                            "question": result.question,
+                            "choices": list((result.data or {}).get("choices") or []),
+                            "step": step.name,
+                            "recoveries": recoveries,
+                        },
                     )
 
             # ── Per-step numbered screenshot ────────────────────────────
@@ -428,7 +399,11 @@ class BookingWorkflow(Workflow):
                 emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
 
                 logger.error("WORKFLOW_FAILED at '%s' after %.2fs", step.name, duration)
-                failure_data = {**self._extra_data(context), "booking_state": booking_state.to_dict()}
+                failure_data = {
+                    **self._extra_data(context),
+                    "booking_state": booking_state.to_dict(),
+                    "recoveries": recoveries,
+                }
                 if unavailable:
                     failure_data["unavailable"] = True
                     failure_data["choices"] = list(result.data.get("choices") or [])
@@ -456,7 +431,7 @@ class BookingWorkflow(Workflow):
             return WorkflowResult(
                 success=False,
                 message=problem,
-                data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
+                data={**self._extra_data(context), "booking_state": booking_state.to_dict(), "recoveries": recoveries},
             )
         booking_state.execution_status = ExecutionStatus.COMPLETED
         save_booking_state(context, booking_state)
@@ -477,5 +452,5 @@ class BookingWorkflow(Workflow):
         return WorkflowResult(
             success=True,
             message=msg,
-            data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
+            data={**self._extra_data(context), "booking_state": booking_state.to_dict(), "recoveries": recoveries},
         )

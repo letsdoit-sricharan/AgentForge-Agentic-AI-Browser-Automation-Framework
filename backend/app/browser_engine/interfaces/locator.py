@@ -28,12 +28,14 @@ class Locator(ABC):
     """
 
     @abstractmethod
-    async def click(self, force: bool = False) -> None:
+    async def click(self, force: bool = False, timeout: int | None = None) -> None:
         """
         Click the element.
 
         Args:
             force: Whether to bypass actionability checks.
+            timeout: Milliseconds to wait for the element to be clickable
+                (None: the browser's default).
         """
         raise NotImplementedError
 

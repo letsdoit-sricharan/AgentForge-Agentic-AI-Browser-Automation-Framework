@@ -41,6 +41,7 @@ from app.plugins.bookmyshow.state.booking_state import (
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 from app.plugins.bookmyshow.workflows.booking_workflow import BookingWorkflow
+from tests.recovery.doubles import StubEngine
 
 JOB = "job-1"
 REQUEST = BookingRequest(city="Mumbai", movie="Dune", show_date=date.today() + timedelta(days=1))
@@ -94,13 +95,6 @@ class Step(BaseBookMyShowStep):
         return None
 
 
-class AbortMonitor:
-    async def analyze_failure_and_recover(self, *args, **kwargs):
-        class Decision:
-            action, reasoning, confidence, target_text_or_selector = "ABORT", "test", 1.0, None
-        return Decision()
-
-
 def make_executor(steps_factory: Callable[[], list]):
     """An executor that runs the real BookingWorkflow with fake steps."""
 
@@ -109,7 +103,7 @@ def make_executor(steps_factory: Callable[[], list]):
     async def executor(job, input_data):
         seen_inputs.append(input_data)
         wf = BookingWorkflow()
-        wf._monitor = AbortMonitor()
+        wf.recovery_engine_factory = StubEngine  # nothing is recovered
         wf.clear_steps()
         for step in steps_factory():
             wf.add_step(step)

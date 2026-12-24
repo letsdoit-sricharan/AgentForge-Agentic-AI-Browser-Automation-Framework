@@ -218,3 +218,45 @@ async def test_a_reply_without_choices_is_bad_output():
     client, _ = _client(provider)
     with pytest.raises(LLMBadOutput, match="empty"):
         await client.complete_json(Pick, system="s", user="u")
+
+
+# ---------------------------------------------------------------------------
+# M11: connections are closed per call; images only for vision models
+# ---------------------------------------------------------------------------
+async def test_each_call_closes_its_own_connection(monkeypatch):
+    from openai import AsyncOpenAI
+
+    provider = Provider('{"theatre": "Galaxy", "count": 2}', '{"theatre": "Galaxy", "count": 2}')
+    config = ProviderConfig(provider="gemini", api_key=KEY, model="m-1", base_url=PRESETS["gemini"].base_url)
+    client = OpenAICompatibleClient(config)  # no injected http client: the real path
+    made: list[AsyncOpenAI] = []
+
+    def new_sdk():
+        sdk = AsyncOpenAI(api_key=KEY, base_url=config.base_url, max_retries=0,
+                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)))
+        made.append(sdk)
+        return sdk
+
+    monkeypatch.setattr(client, "_new_sdk", new_sdk)
+    for _ in range(2):
+        await client.complete_json(Pick, system="s", user="u")
+    assert len(made) == 2 and all(sdk.is_closed() for sdk in made)
+
+
+async def test_an_injected_http_client_is_left_open():
+    provider = Provider('{"theatre": "Galaxy", "count": 2}')
+    client, _ = _client(provider)
+    await client.complete_json(Pick, system="s", user="u")
+    assert not client._http_client.is_closed
+
+
+async def test_images_are_sent_to_vision_models_and_dropped_otherwise():
+    reply = '{"theatre": "Galaxy", "count": 2}'
+    vision_provider, text_provider = Provider(reply), Provider(reply)
+    vision, _ = _client(vision_provider, vision=True)
+    text_only, _ = _client(text_provider, preset="groq")
+    await vision.complete_json(Pick, system="s", user="u", images=[b"\xff\xd8jpeg"])
+    await text_only.complete_json(Pick, system="s", user="u", images=[b"\xff\xd8jpeg"])
+    parts = vision_provider.body(0)["messages"][1]["content"]
+    assert parts[0] == {"type": "text", "text": "u"} and parts[1]["type"] == "image_url"
+    assert text_provider.body(0)["messages"][1]["content"] == "u"

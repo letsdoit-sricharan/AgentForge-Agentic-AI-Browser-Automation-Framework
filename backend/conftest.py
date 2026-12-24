@@ -111,3 +111,15 @@ def pytest_collection_modifyitems(config, items):
         reason = KNOWN_FAILURES.get(nodeid)
         if reason:
             item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
+
+
+@pytest.fixture(autouse=True)
+def fix_store():
+    """Every test gets its own empty recovery-fix cache (M11), never agentforge.db."""
+    from app.recovery.fix_store import FixStore, set_fix_store
+
+    store = FixStore("sqlite://")
+    set_fix_store(store)
+    yield store
+    set_fix_store(None)
+    store.dispose()

@@ -49,6 +49,7 @@ def provider_config(
         model=model,
         base_url=base_url.strip() or preset.base_url,  # type: ignore[union-attr]
         json_mode=json_mode.strip() or (preset.json_mode if preset else "json_object"),
+        vision=preset.vision if preset else False,
         timeout_seconds=float(timeout_seconds),
         max_retries=int(max_retries),
     )

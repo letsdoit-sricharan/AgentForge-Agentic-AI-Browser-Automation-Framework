@@ -93,6 +93,18 @@ class Settings(BaseSettings):
     PRICECHECK_STORE_URL: str = ""
 
     # -----------------------------------------------------------------------
+    # Failure recovery (M11). LLM calls also count against LLM_JOB_MAX_*.
+    # -----------------------------------------------------------------------
+    # Agent turns (one LLM call each) to repair one failed step.
+    RECOVERY_MAX_TURNS: int = 4
+    # Failed steps one job run may try to repair. 0 turns recovery off.
+    RECOVERY_MAX_STEPS: int = 3
+    # Milliseconds a recovery click waits for its element.
+    RECOVERY_ACTION_TIMEOUT_MS: int = 5000
+    # Send a screenshot with the page structure (vision models only).
+    RECOVERY_SCREENSHOTS: bool = True
+
+    # -----------------------------------------------------------------------
     # Artifacts (screenshots, traces, page dumps). Git-ignored.
     # -----------------------------------------------------------------------
     ARTIFACTS_DIR: Path = BASE_DIR / "artifacts"

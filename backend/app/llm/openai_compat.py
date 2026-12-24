@@ -13,9 +13,10 @@ model. An invalid reply gets one repair request before ``LLMBadOutput``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 from openai import (
     APIConnectionError,
@@ -50,15 +51,17 @@ JSON_MODES = ("json_schema", "json_object", "none")
 class Preset:
     base_url: str
     json_mode: str
+    #: The provider's usual models accept images in the user message.
+    vision: bool = False
 
 
 #: Known providers. ``json_mode`` is what the provider's docs support for
 #: most models; if a model rejects it the client retries without it.
 PRESETS: dict[str, Preset] = {
-    "gemini": Preset("https://generativelanguage.googleapis.com/v1beta/openai/", "json_schema"),
+    "gemini": Preset("https://generativelanguage.googleapis.com/v1beta/openai/", "json_schema", vision=True),
     "groq": Preset("https://api.groq.com/openai/v1", "json_object"),
     "openrouter": Preset("https://openrouter.ai/api/v1", "json_object"),
-    "openai": Preset("https://api.openai.com/v1", "json_schema"),
+    "openai": Preset("https://api.openai.com/v1", "json_schema", vision=True),
 }
 
 
@@ -74,6 +77,8 @@ class ProviderConfig:
     #: USD per million tokens. Free tiers cost nothing, so both default to 0.
     price_input_per_million: float = 0.0
     price_output_per_million: float = 0.0
+    #: Send images to this model. When False they are dropped (text only).
+    vision: bool = False
 
     def __post_init__(self) -> None:
         if self.json_mode not in JSON_MODES:
@@ -93,25 +98,42 @@ class OpenAICompatibleClient(LLMClient):
         self.name = f"{config.provider}:{config.model}"
         self._sleep = sleep
         self._backoff = backoff_seconds
+        self._http_client = http_client
+
+    def _new_sdk(self) -> AsyncOpenAI:
         # The SDK's own retries are off: retries are counted here so the
         # budget and the fallback provider see every attempt.
-        self._sdk = AsyncOpenAI(
-            api_key=config.api_key,
-            base_url=config.base_url,
-            timeout=config.timeout_seconds,
+        return AsyncOpenAI(
+            api_key=self.config.api_key,
+            base_url=self.config.base_url,
+            timeout=self.config.timeout_seconds,
             max_retries=0,
-            http_client=http_client,
+            http_client=self._http_client,
         )
 
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
-        messages: list[dict[str, str]] = [
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": redact(system) + schema_instructions(schema)},
-            {"role": "user", "content": redact(user)},
+            {"role": "user", "content": _user_content(redact(user), images if self.config.vision else ())},
         ]
+        # One connection per call, closed when the call ends: a client is
+        # built per job or request, and an unclosed connection pool would
+        # outlive it (and its event loop). An injected http_client (tests)
+        # belongs to the caller and is left open.
+        sdk = self._new_sdk()
+        try:
+            return await self._complete(sdk, schema, messages)
+        finally:
+            if self._http_client is None:
+                await sdk.close()
+
+    async def _complete(self, sdk: AsyncOpenAI, schema: type[T], messages: list[dict[str, Any]]) -> LLMResult[T]:
         usage = LLMUsage()
         json_mode = self.config.json_mode
         for repair in (False, True):
-            reply, json_mode = await self._call(messages, schema, json_mode, usage)
+            reply, json_mode = await self._call(sdk, messages, schema, json_mode, usage)
             try:
                 value = parse_json_reply(reply, schema)
             except LLMBadOutput as exc:
@@ -130,7 +152,8 @@ class OpenAICompatibleClient(LLMClient):
 
     async def _call(
         self,
-        messages: list[dict[str, str]],
+        sdk: AsyncOpenAI,
+        messages: list[dict[str, Any]],
         schema: type[BaseModel],
         json_mode: str,
         usage: LLMUsage,
@@ -140,7 +163,7 @@ class OpenAICompatibleClient(LLMClient):
         while True:
             usage.calls += 1
             try:
-                response = await self._sdk.chat.completions.create(
+                response = await sdk.chat.completions.create(
                     model=self.config.model,
                     messages=messages,  # type: ignore[arg-type]
                     **_format_args(schema, json_mode),
@@ -196,6 +219,18 @@ class OpenAICompatibleClient(LLMClient):
             prompt * self.config.price_input_per_million
             + completion * self.config.price_output_per_million
         ) / 1_000_000
+
+
+def _user_content(text: str, images: Sequence[bytes]) -> str | list[dict[str, Any]]:
+    """Plain text, or text plus images as data URLs (OpenAI vision format)."""
+    if not images:
+        return text
+    parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for image in images:
+        mime = "image/png" if image[:4] == b"\x89PNG" else "image/jpeg"
+        data = base64.b64encode(image).decode("ascii")
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    return parts
 
 
 def _format_args(schema: type[BaseModel], json_mode: str) -> dict[str, Any]:

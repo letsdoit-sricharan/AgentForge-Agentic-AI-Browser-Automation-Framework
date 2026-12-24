@@ -62,7 +62,7 @@ class CanvasLocator(Locator):
 
         return query
 
-    async def click(self, force: bool = False) -> None:
+    async def click(self, force: bool = False, timeout: int | None = None) -> None:
         nodes = await self._get_node()
         node = nodes.first()
         if not node:

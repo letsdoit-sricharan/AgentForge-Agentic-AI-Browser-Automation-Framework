@@ -1,8 +1,10 @@
 """The LLM interface every caller uses, plus the wrappers that compose it.
 
 Callers depend only on ``LLMClient.complete_json``: give it a pydantic model,
-a system prompt and a user message; get back a validated instance of the
-model, or an ``LLMError``. Which provider answers, the budget, retries and
+a system prompt, a user message and optionally images (PNG or JPEG bytes,
+e.g. a screenshot); get back a validated instance of the model, or an
+``LLMError``. A provider that cannot read images ignores them, so callers
+must put everything essential in the text as well. Which provider answers, the budget, retries and
 privacy redaction are handled here, never by the caller.
 """
 
@@ -39,7 +41,9 @@ class LLMClient(ABC):
     name: str = "llm"
 
     @abstractmethod
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
         """Return ``schema`` filled in by the model, or raise ``LLMError``."""
 
 
@@ -58,10 +62,12 @@ class BudgetedClient(LLMClient):
         self.budget = budget
         self.name = inner.name
 
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
         self.budget.check()
         try:
-            result = await self.inner.complete_json(schema, system=system, user=user)
+            result = await self.inner.complete_json(schema, system=system, user=user, images=images)
         except LLMBudgetExceeded:
             raise
         except LLMError as exc:
@@ -86,12 +92,14 @@ class FallbackClient(LLMClient):
         self.clients = list(clients)
         self.name = "+".join(c.name for c in self.clients)
 
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
         spent = LLMUsage()
         last: LLMError | None = None
         for client in self.clients:
             try:
-                result = await client.complete_json(schema, system=system, user=user)
+                result = await client.complete_json(schema, system=system, user=user, images=images)
             except LLMBudgetExceeded:
                 raise
             except LLMError as exc:
@@ -112,7 +120,9 @@ class DisabledClient(LLMClient):
 
     name = "disabled"
 
-    async def complete_json(self, schema: type[T], *, system: str, user: str) -> LLMResult[T]:
+    async def complete_json(
+        self, schema: type[T], *, system: str, user: str, images: Sequence[bytes] = ()
+    ) -> LLMResult[T]:
         raise LLMNotConfigured("No LLM provider is configured (set LLM_API_KEY and LLM_MODEL).")
 
 

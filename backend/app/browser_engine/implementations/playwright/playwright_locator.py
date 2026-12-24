@@ -48,12 +48,15 @@ class PlaywrightLocator(Locator):
         """
         self._locator = locator
 
-    async def click(self, force: bool = False) -> None:
+    async def click(self, force: bool = False, timeout: int | None = None) -> None:
         """
         Click the element.
         """
         try:
-            await self._locator.click(force=force)
+            if timeout is None:
+                await self._locator.click(force=force)
+            else:
+                await self._locator.click(force=force, timeout=timeout)
 
         except PlaywrightTimeoutError as exc:
             raise BrowserTimeoutError(

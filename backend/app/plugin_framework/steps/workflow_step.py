@@ -19,6 +19,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
+from app.plugin_framework.steps.recovery_goal import RecoveryGoal
 from app.plugin_framework.steps.step_result import StepResult
 
 if TYPE_CHECKING:
@@ -36,6 +37,23 @@ class WorkflowStep(ABC):
     """
 
     irreversible: bool = False
+
+    #: What the step achieves, in plain words (shown to the recovery agent).
+    goal: str = ""
+
+    def recovery_goal(self, context: WorkflowContext) -> RecoveryGoal:
+        """The goal and the values the recovery agent may type (M11)."""
+        return RecoveryGoal(self.goal or f"Complete the step '{self.name}'.")
+
+    async def goal_reached(self, context: WorkflowContext) -> bool | None:
+        """Whether the page shows the step's effect; None if it cannot tell.
+
+        Recovery accepts a repair without rerunning the step only when this
+        returns True after the repair and was not True before it. A step
+        that records data while it runs must leave this as None, so that a
+        repair is always confirmed by rerunning the step.
+        """
+        return None
 
     @property
     @abstractmethod

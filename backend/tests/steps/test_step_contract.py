@@ -19,6 +19,7 @@ from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from tests.recovery.doubles import StubEngine
 
 
 class FakePage:
@@ -219,17 +220,11 @@ def test_every_bookmyshow_step_follows_the_contract():
 async def test_workflow_pauses_on_needs_input_without_recovery():
     from app.plugins.bookmyshow.workflows.booking_workflow import BookingWorkflow
 
-    class RecordingMonitor:
-        calls = 0
-
-        async def analyze_failure_and_recover(self, *args):
-            RecordingMonitor.calls += 1
-            raise AssertionError("recovery must not run for needs_input")
-
+    engine = StubEngine()
     asking = ScriptedStep(name="choose_theatre", outcome=StepResult.needs_input("Which theatre?"))
     later = ScriptedStep(name="choose_show")
     wf = BookingWorkflow()
-    wf._monitor = RecordingMonitor()
+    wf.recovery_engine_factory = lambda: engine
     wf.clear_steps()
     wf.add_step(asking)
     wf.add_step(later)
@@ -241,7 +236,7 @@ async def test_workflow_pauses_on_needs_input_without_recovery():
     assert result.data["step"] == "choose_theatre"
     assert result.data["booking_state"]["execution_status"] == "blocked"
     assert not later.performed
-    assert RecordingMonitor.calls == 0
+    assert engine.calls == []  # no recovery for a question
 
 
 # ---------------------------------------------------------------------------

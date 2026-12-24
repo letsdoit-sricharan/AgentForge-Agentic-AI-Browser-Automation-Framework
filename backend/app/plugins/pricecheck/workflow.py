@@ -8,6 +8,7 @@ from __future__ import annotations
 from app.core.config import settings
 from app.plugin_framework.errors import BROWSER_ERRORS
 from app.plugin_framework.safety import ensure_allowed
+from app.plugin_framework.steps.recovery_goal import RecoveryGoal
 from app.plugin_framework.steps.step_result import StepResult
 from app.plugin_framework.steps.workflow_step import WorkflowStep
 from app.plugin_framework.workflow.workflow import Workflow
@@ -15,8 +16,9 @@ from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugin_framework.workflow.workflow_result import WorkflowResult
 from app.plugins.pricecheck.models import PriceQuery
 from app.plugins.pricecheck.store_page import StorePage
+from app.recovery import RecoveryEngine
 
-
+PLUGIN = "pricecheck"
 
 
 def _query(context: WorkflowContext) -> PriceQuery:
@@ -28,11 +30,14 @@ def _query(context: WorkflowContext) -> PriceQuery:
 
 class OpenStoreStep(WorkflowStep):
     name = "open_store"
+    goal = "Open the store's home page so that its product search box is usable."
 
     async def execute(self, context: WorkflowContext) -> StepResult:
         url = settings.PRICECHECK_STORE_URL.strip()
         if not url:
-            return StepResult.failed("No store is configured (set PRICECHECK_STORE_URL).")
+            return StepResult.failed(
+                "No store is configured (set PRICECHECK_STORE_URL).", data={"recoverable": False}
+            )
         try:
             await StorePage(context.page).open(url)
         except BROWSER_ERRORS as exc:
@@ -42,6 +47,19 @@ class OpenStoreStep(WorkflowStep):
 
 class SearchProductStep(WorkflowStep):
     name = "search_product"
+
+    def recovery_goal(self, context: WorkflowContext) -> RecoveryGoal:
+        return RecoveryGoal(
+            "Search the store for the value 'product' and show the list of results "
+            "(or the store's 'no results' message).",
+            values={"product": _query(context).product},
+        )
+
+    async def goal_reached(self, context: WorkflowContext) -> bool | None:
+        try:
+            return await StorePage(context.page).showing_results_for(_query(context).product)
+        except BROWSER_ERRORS:
+            return False
 
     async def execute(self, context: WorkflowContext) -> StepResult:
         try:
@@ -53,6 +71,7 @@ class SearchProductStep(WorkflowStep):
 
 class ReadResultsStep(WorkflowStep):
     name = "read_results"
+    goal = "Show the search results list so its products, prices and stock can be read."
 
     async def execute(self, context: WorkflowContext) -> StepResult:
         read = await StorePage(context.page).read_results()
@@ -98,11 +117,23 @@ class LookupWorkflow(Workflow):
 
     async def execute(self, context: WorkflowContext) -> WorkflowResult:
         query = _query(context)
+        recovery = RecoveryEngine.for_job(PLUGIN)
+        recoveries: list[dict] = []
         for step in self.steps:
             ensure_allowed(step, context)
             result = await step.execute(context)
             if not result.success:
-                return WorkflowResult(success=False, message=f"{step.name}: {result.message}")
+                outcome = await recovery.recover(step, context, result)
+                if outcome.attempted:
+                    recoveries.append(outcome.to_dict())
+                if outcome.recovered and outcome.result is not None:
+                    result = outcome.result
+            if not result.success:
+                return WorkflowResult(
+                    success=False,
+                    message=f"{step.name}: {result.message}",
+                    data={"recoveries": recoveries},
+                )
         check = context.state["price_check"]
         return WorkflowResult(
             success=True,
@@ -112,5 +143,6 @@ class LookupWorkflow(Workflow):
                 "found": check["found"],
                 "matches": check["matches"],
                 "cheapest": check["matches"][0] if check["matches"] else None,
+                "recoveries": recoveries,
             },
         )

@@ -245,10 +245,8 @@ class ExecutionOrchestrator:
             try:
                 import time
 
-                from app.browser_engine.models.screenshot_options import (
-                    ImageType,
-                    ScreenshotOptions,
-                )
+                from app.browser_engine.models.screenshot_options import ScreenshotOptions
+                from app.browser_engine.models.screenshot_type import ScreenshotType
 
                 from app.core.artifacts import artifact_path
 
@@ -259,7 +257,7 @@ class ExecutionOrchestrator:
                 shot_path = diag_dir / f"fail_{request.request_id}_{timestamp}.png"
                 dom_path = diag_dir / f"fail_{request.request_id}_{timestamp}.html"
 
-                await page.screenshot(ScreenshotOptions(path=shot_path, full_page=True, image_type=ImageType.PNG, quality=None))
+                await page.screenshot(ScreenshotOptions(path=shot_path, full_page=True, image_type=ScreenshotType.PNG, quality=None))
 
                 dom = await page.evaluate("document.documentElement.outerHTML")
                 with open(dom_path, "w", encoding="utf-8") as f:

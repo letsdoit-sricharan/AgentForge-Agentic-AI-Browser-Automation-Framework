@@ -7,12 +7,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.agent.llm_monitor import RecoveryAction
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
 from app.plugins.bookmyshow.steps.decision_result import unavailable
 from app.plugins.bookmyshow.workflows.booking_workflow import BookingWorkflow
+from tests.recovery.doubles import StubEngine
 
 DAY = date.today() + timedelta(days=1)
 
@@ -39,28 +39,14 @@ class OneStep(BaseBookMyShowStep):
         raise RuntimeError("the page did not respond")
 
 
-class Retrying:
-    """A recovery monitor that always says 'retry' and always manages it."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def analyze_failure_and_recover(self, page, step_name, message):
-        self.calls += 1
-        return RecoveryAction(action="RETRY", reasoning="try again", confidence=0.9)
-
-    async def execute_recovery(self, page, recovery):
-        return True
-
-
 async def _run(step: OneStep):
     class OneStepWorkflow(BookingWorkflow):
         def _build_steps(self):
             return [step]
 
     workflow = OneStepWorkflow()
-    monitor = Retrying()
-    workflow._monitor = monitor
+    monitor = StubEngine(rerun=True)  # a repair confirmed by rerunning the step
+    workflow.recovery_engine_factory = lambda: monitor
     request = BookingRequest(city="Chennai", movie="Starfall", show_date=DAY, ticket_count=2)
     context = WorkflowContext(plugin_context=None, page=None, session=object(), input_data={"booking_request": request})
     result = await workflow.execute(context)
@@ -71,7 +57,7 @@ async def test_unavailable_is_not_retried_and_is_reported():
     step = OneStep(unavailable_result=True)
     result, monitor = await _run(step)
     assert result.success is False
-    assert step.runs == 1 and monitor.calls == 0
+    assert step.runs == 1 and monitor.calls == []
     assert result.data["unavailable"] is True
     assert result.data["choices"] == ["Galaxy, 10:15 AM"]
     assert "sold out" in result.message
@@ -81,7 +67,7 @@ async def test_an_ordinary_failure_still_gets_recovery():  # control for the tes
     step = OneStep(unavailable_result=False)
     result, monitor = await _run(step)
     assert result.success is False
-    assert monitor.calls == 2 and step.runs == 3
+    assert monitor.calls == [step.name] and step.runs == 2
     assert "unavailable" not in result.data
 
 
