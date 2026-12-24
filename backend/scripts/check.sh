@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run every offline check: lint + all tests.
 # Usage (from anywhere):  bash backend/scripts/check.sh [extra pytest args]
-# No network, no API keys: the OpenAI key is blanked for this process only.
+# No network, no API keys: LLM keys are blanked for this process only
+# (the test suite also blanks them itself, see conftest.py).
 set -euo pipefail
 
 backend="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +16,7 @@ else
 fi
 
 cd "$backend"
-export OPENAI_API_KEY=""
+export LLM_API_KEY="" LLM_FALLBACK_API_KEY=""
 echo "== Lint (ruff) =="
 "$python" -m ruff check .
 echo "== Tests (pytest) =="

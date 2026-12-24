@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
@@ -48,16 +48,7 @@ from app.api.models.responses import (
     BookingSubmittedResponse,
     WorkflowResultPayload,
 )
-from app.browser_engine.implementations.playwright.playwright_adapter import (
-    PlaywrightAdapter,
-)
-from app.browser_engine.implementations.playwright.playwright_browser import (
-    PlaywrightBrowser,
-)
-from app.browser_engine.models.browser_options import BrowserOptions
-from app.core.config import settings
 from app.jobs.runner import (
-    ExecutionOutcome,
     JobConflict,
     JobRunner,
     answer_job,
@@ -68,15 +59,16 @@ from app.jobs.runner import (
 from app.jobs.store import Job, get_job_store
 from app.jobs.states import JobState
 from app.plugins.bookmyshow.explore.options import ChoiceError, validate_choice
-from app.plugins.bookmyshow.models.booking_request import BookingRequest
-from app.plugins.bookmyshow.steps.collect_options import MAX_SEAT_MAPS
-from app.plugins.interfaces.plugin_context import PluginContext
-from app.plugins.manager.plugin_manager import PluginManager
-from app.plugins.registry.plugin_registry import PluginRegistry
-from app.runtime.orchestrator.execution_orchestrator import ExecutionOrchestrator
-from app.runtime.orchestrator.models import OrchestratedRequest
+from app.plugins.bookmyshow.models.booking_request import BookingRequest  # noqa: F401
+from app.plugins.bookmyshow.models.request_fields import (
+    ExploreInput,
+    RequestFields,
+)
 from app.runtime.events.global_bus import get_execution_events
 from app.runtime.events.event_types import WorkflowEventType
+from app.api import plugin_runtime
+from app.api.plugin_runtime import execute_job_in_browser
+from app.understanding import Choice, TaskDraft, Understander
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +77,9 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 # Shared singleton infrastructure (created once at import time)
 # ---------------------------------------------------------------------------
-_plugin_registry = PluginRegistry()
-_plugin_manager = PluginManager(registry=_plugin_registry)
-_plugin_manager.load_all_plugins()
-_orchestrator = ExecutionOrchestrator(_plugin_manager)
+_plugin_registry = plugin_runtime.plugin_registry
+_plugin_manager = plugin_runtime.plugin_manager
+_orchestrator = plugin_runtime.orchestrator
 
 
 # ---------------------------------------------------------------------------
@@ -99,41 +90,46 @@ class ParsePromptInput(BaseModel):
     prompt: str = Field(..., description="Natural language prompt describing what you want to book.")
 
 
+class QuestionOut(BaseModel):
+    """The one thing the assistant needs to know next."""
+    slot: str
+    text: str
+    choices: list[Choice] = Field(default_factory=list)
+
+
 class ParsePromptResponse(BaseModel):
-    """Result of natural language prompt parsing."""
-    booking_input: BookingInput
-    intent: str
-    confidence: float
+    """
+    Result of natural language prompt parsing. ``booking_input`` is set only
+    when the request is complete; otherwise ``question`` says what is missing
+    or ambiguous (nothing is guessed).
+    """
+    status: Literal["complete", "needs_input"]
+    booking_input: Optional[BookingInput] = None
+    question: Optional[QuestionOut] = None
+    draft: TaskDraft
+    source: Literal["llm", "rules"]
+    intent: str = "BOOK_TICKET"
     raw_prompt: str
 
 
-class RequestFields(BaseModel):
-    """What to book: the fields shared by explore and the one-shot booking."""
-
-    city: str = Field(..., description="City in which to search for the movie.")
-    movie: str = Field(..., description="Movie title to book.")
-    show_date: date = Field(..., description="Date of the desired show (YYYY-MM-DD).")
-    preferred_time: Optional[str] = Field(
-        None, description="Preferred show time, e.g. '07:30 PM'."
-    )
-    preferred_theatre: Optional[str] = Field(
-        None, description="Preferred theatre name."
-    )
-    seat_preference: Optional[str] = Field(
-        None, description="Seating preference, e.g. 'front', 'back', 'any'."
-    )
-    ticket_count: int = Field(1, ge=1, le=10, description="Number of tickets to book.")
+class UnderstandInput(BaseModel):
+    """One message of a clarification exchange. Stateless: send back the
+    ``draft`` and the question's ``slot`` (as ``expecting``) from the previous
+    reply."""
+    message: str = Field(..., min_length=1, max_length=1000)
+    draft: Optional[TaskDraft] = None
+    expecting: Optional[str] = Field(None, description="The slot the previous question asked for.")
+    today: Optional[date] = Field(None, description="Reference date for 'tomorrow' etc. (tests; default today).")
 
 
-class ExploreInput(RequestFields):
-    """Input for a read-only explore job. Preferences only order the options."""
-
-    max_seat_maps: int = Field(
-        3,
-        ge=0,
-        le=MAX_SEAT_MAPS,
-        description="How many seat maps to open (shows matching the preferences first).",
+class UnderstandResponse(BaseModel):
+    status: Literal["complete", "needs_input"]
+    draft: TaskDraft
+    question: Optional[QuestionOut] = None
+    request: Optional[dict[str, Any]] = Field(
+        None, description="The explore request fields, when complete."
     )
+    source: Literal["llm", "rules"]
 
 
 class CommitInput(BaseModel):
@@ -179,86 +175,8 @@ class BookingInput(RequestFields):
 # ---------------------------------------------------------------------------
 # Background task
 # ---------------------------------------------------------------------------
-async def _execute_in_browser(job: Job, input_data: dict[str, Any]) -> ExecutionOutcome:
-    """
-    Run (or resume) the BookMyShow workflow for one job in a fresh browser.
-
-    ``input_data`` comes from the job runner (checkpoint, answers, cancel
-    hook). When resuming, the browser first goes back to the page the job was
-    on at its last checkpoint.
-    """
-    booking_input = BookingInput.model_validate(job.input)
-    request_id = job.id
-    logger.info("Starting booking job", extra={"request_id": request_id})
-
-    adapter = PlaywrightAdapter()
-    browser = PlaywrightBrowser(adapter)
-
-    try:
-        options = BrowserOptions(
-            headless=settings.HEADLESS,
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
-        )
-        await browser.launch(options)
-
-        session = await browser.new_session()
-        page = await session.new_page()
-        if job.next_step and job.page_url:
-            logger.info(
-                "Resuming job at step %d: restoring %s",
-                job.next_step,
-                job.page_url,
-                extra={"request_id": request_id},
-            )
-            await page.goto(job.page_url)
-
-        bms_request = BookingRequest(
-            city=booking_input.city,
-            movie=booking_input.movie,
-            show_date=booking_input.show_date,
-            preferred_time=booking_input.preferred_time,
-            preferred_theatre=booking_input.preferred_theatre,
-            seat_preference=booking_input.seat_preference,
-            ticket_count=booking_input.ticket_count,
-        )
-
-        phase_input = {
-            key: job.input[key]
-            for key in ("max_seat_maps", "chosen_option", "chosen_seats")
-            if key in job.input
-        }
-        orch_req = OrchestratedRequest(
-            plugin_name="bookmyshow",
-            workflow_name=job.workflow,
-            input_data={**input_data, **phase_input, "booking_request": bms_request},
-        )
-
-        plugin_context = PluginContext(
-            runtime=None,
-            actions=None,
-            memory=None,
-            configuration=None,
-            logger=None,
-        )
-
-        result = await _orchestrator.execute(
-            request=orch_req,
-            session=session,
-            page=page,
-            plugin_context=plugin_context,
-        )
-
-        return ExecutionOutcome(
-            success=result.success,
-            output=result.output or {},
-            errors=list(result.errors or []),
-        )
-    finally:
-        await browser.close()
+# One executor for every plugin (app/api/plugin_runtime.py).
+_execute_in_browser = execute_job_in_browser
 
 
 def _runner() -> JobRunner:
@@ -330,51 +248,64 @@ def _status_response(job: Job) -> BookingStatusResponse:
     "/parse-prompt",
     status_code=status.HTTP_200_OK,
     response_model=ParsePromptResponse,
-    summary="Parse natural language booking prompt with LLM",
-    description="Converts unstructured natural language into structured, validated BookingInput parameters.",
+    summary="Parse a natural language booking prompt",
+    description=(
+        "Converts a prompt into BookingInput when it is complete; otherwise returns "
+        "the question to ask (status 'needs_input'). LLM when configured, rules otherwise."
+    ),
 )
 async def parse_prompt_endpoint(payload: ParsePromptInput) -> ParsePromptResponse:
     """
-    Parse a user's natural language booking prompt using the LLM extraction engine.
+    Parse a one-shot natural language booking prompt. An incomplete or
+    ambiguous prompt returns ``status='needs_input'`` and a question; continue
+    the exchange with ``POST /understand``.
     """
-    from datetime import datetime
-    from app.planner.llm_extractor import LLMBookingExtractor
+    result = await Understander().understand(payload.prompt)
+    booking_input = None
+    if result.complete:
+        try:
+            booking_input = BookingInput(**result.draft.to_request_fields())
+        except ValueError as exc:  # e.g. earliest after latest
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return ParsePromptResponse(
+        status=result.status,
+        booking_input=booking_input,
+        question=QuestionOut(**result.question.model_dump()) if result.question else None,
+        draft=result.draft,
+        source=result.source,
+        raw_prompt=payload.prompt,
+    )
 
-    extractor = LLMBookingExtractor()
-    try:
-        extracted = await extractor.parse_prompt(payload.prompt)
-        
-        # Parse show_date string to datetime.date
-        parsed_date = datetime.strptime(extracted.show_date, "%Y-%m-%d").date()
 
-        booking_input = BookingInput(
-            city=extracted.city,
-            movie=extracted.movie,
-            show_date=parsed_date,
-            preferred_time=extracted.preferred_time,
-            preferred_theatre=extracted.preferred_theatre,
-            seat_preference=extracted.seat_preference,
-            ticket_count=extracted.ticket_count,
-        )
-
-        return ParsePromptResponse(
-            booking_input=booking_input,
-            intent=extracted.intent,
-            confidence=extracted.confidence,
-            raw_prompt=payload.prompt,
-        )
-    except Exception as exc:
-        err_msg = str(exc)
-        logger.error("Failed to parse prompt with LLM: %s", err_msg)
-        if "insufficient_quota" in err_msg or "429" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail="OpenAI API quota exceeded. Please check credits at https://platform.openai.com/settings/organization/billing.",
-            ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error parsing booking prompt: {err_msg}",
-        ) from exc
+@router.post(
+    "/understand",
+    status_code=status.HTTP_200_OK,
+    response_model=UnderstandResponse,
+    summary="Fill the booking request from a message, asking one question at a time",
+    description=(
+        "Reads one message (LLM when configured, rule parser otherwise), merges it "
+        "into the draft from the previous reply and returns either the complete "
+        "request or one question. Missing or ambiguous details are asked, never guessed."
+    ),
+)
+async def understand_endpoint(payload: UnderstandInput) -> UnderstandResponse:
+    result = await Understander().understand(
+        payload.message, draft=payload.draft, expecting=payload.expecting, today=payload.today
+    )
+    request = None
+    if result.complete:
+        fields = result.draft.to_request_fields()
+        try:
+            request = ExploreInput(**fields).model_dump(mode="json", exclude_none=True)
+        except ValueError as exc:  # e.g. earliest after latest
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return UnderstandResponse(
+        status=result.status,
+        draft=result.draft,
+        question=QuestionOut(**result.question.model_dump()) if result.question else None,
+        request=request,
+        source=result.source,
+    )
 
 
 @router.post(

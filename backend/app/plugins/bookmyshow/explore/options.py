@@ -17,15 +17,14 @@ from typing import Any
 
 from app.plugins.bookmyshow.selection.policy import (
     _norm,
-    _theatre_matches,
-    _time_matches,
+    adjacent_runs,
     parse_time_minutes,
+    show_satisfies,
 )
 from app.plugins.bookmyshow.state.booking_state import (
     BookingConstraints,
     BookingObservation,
     Candidate,
-    Hardness,
 )
 
 OPTIONS_KEY = "explore_options"
@@ -41,18 +40,9 @@ def option_id(date: str | None, theatre: str, time: str) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
-def _preference(pref) -> str | None:
-    return pref.value if pref.hardness != Hardness.UNSPECIFIED and pref.value else None
-
-
 def _matches_request(candidate: Candidate, constraints: BookingConstraints) -> bool:
-    theatre = _preference(constraints.theatre)
-    time = _preference(constraints.show_time)
-    if theatre and not _theatre_matches(theatre, candidate):
-        return False
-    if time and not _time_matches(time, candidate):
-        return False
-    return True
+    """Theatre, time, time window and (when shown) price: the policy's own rules."""
+    return show_satisfies(candidate, constraints)
 
 
 def show_options(
@@ -107,36 +97,6 @@ def inspection_order(options: list[dict[str, Any]], limit: int) -> list[dict[str
     bookable = [o for o in options if o["available"] is not False]
     bookable.sort(key=lambda o: (not o["matches_request"], parse_time_minutes(o["time"]) or 0))
     return bookable[: max(0, limit)]
-
-
-def _seat_sort_key(seat: Candidate) -> tuple[int, str]:
-    number = seat.seat_number or ""
-    return (int(number), number) if number.isdigit() else (10**6, number)
-
-
-def adjacent_runs(seats: list[Candidate], minimum: int) -> list[list[str]]:
-    """Runs of free seats with consecutive numbers in one row, at least ``minimum`` long.
-
-    Consecutive numbers are taken as side by side; an aisle the page does
-    not mark (same numbering across a gap) is not detected.
-    """
-    by_row: dict[str, list[Candidate]] = {}
-    for seat in seats:
-        if seat.seat_row and seat.seat_number and seat.seat_number.isdigit():
-            by_row.setdefault(seat.seat_row, []).append(seat)
-    runs: list[list[str]] = []
-    for row in sorted(by_row):
-        row_seats = sorted(by_row[row], key=_seat_sort_key)
-        run: list[Candidate] = []
-        for seat in row_seats:
-            if run and int(seat.seat_number) != int(run[-1].seat_number) + 1:
-                if len(run) >= minimum:
-                    runs.append([s.label for s in run])
-                run = []
-            run.append(seat)
-        if len(run) >= minimum:
-            runs.append([s.label for s in run])
-    return runs
 
 
 def summarize_seat_map(

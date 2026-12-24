@@ -38,6 +38,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.plugins.bookmyshow.steps.decision_result import result_for
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ class ChooseSeatsStep(BaseBookMyShowStep):
     def success_message(self) -> str:
         return "Seats selected and Proceed button verified. Automation stopped before payment."
 
-    async def perform(self, context: WorkflowContext) -> None:
+    async def perform(self, context: WorkflowContext):
         request: BookingRequest = context.input_data["booking_request"]
         state = ensure_booking_state(context, request)
         seat_page = SeatPage(context)
@@ -95,11 +96,9 @@ class ChooseSeatsStep(BaseBookMyShowStep):
         else:
             decision = select_seats(observation, state.constraints)
         if decision.status != SelectionStatus.SELECTED:
-            state.execution_status = ExecutionStatus.BLOCKED
-            state.failure = decision.reason
-            save_booking_state(context, state)
+            # unavailable (explained, not retried) or the page could not be judged
             await capture_failure_state(context.page, "seat_selection_blocked")
-            raise RuntimeError(decision.reason)
+            return result_for(decision, state, context)
 
         # ── Sub-step 3: Execute & independently verify seat selection ──
         logger.info(

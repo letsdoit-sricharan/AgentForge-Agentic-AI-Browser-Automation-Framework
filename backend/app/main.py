@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.endpoints import bookings
+from app.api.endpoints import bookings, tasks
 from app.core.config import settings
 from app.core.logger import logger
 
@@ -84,6 +84,8 @@ app.include_router(
     prefix="/api/bookings",
     tags=["Bookings"],
 )
+app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"])
+app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"])
 
 # ---------------------------------------------------------------------------
 # Static demo UI
@@ -141,28 +143,7 @@ async def get_executions():
 @app.get("/api/dashboard/stats", tags=["Platform"])
 async def get_stats():
     from app.runtime.events.global_bus import get_dashboard_stats
-    from app.api.endpoints.bookings import _plugin_manager
+    from app.api.plugin_runtime import manifests
     stats = get_dashboard_stats()
-    stats["plugins"] = len(_plugin_manager.registry.list_plugins()) + 3 # adding mock plugins count
+    stats["plugins"] = len(manifests())
     return stats
-
-
-@app.get("/api/plugins", tags=["Platform"])
-async def get_plugins():
-    from app.api.endpoints.bookings import _plugin_manager
-    plugins = []
-    for name in _plugin_manager.registry.list_plugins():
-        plugins.append({
-            "id": name,
-            "name": name.title(),
-            "enabled": True,
-            "description": "Browser automation plugin",
-            "version": "1.0.0"
-        })
-    # Add mock disabled plugins per requirements
-    plugins.extend([
-        {"id": "amazon", "name": "Amazon", "enabled": False, "description": "Automated e-commerce purchasing.", "version": "0.0.0"},
-        {"id": "irctc", "name": "IRCTC", "enabled": False, "description": "Train ticket booking engine.", "version": "0.0.0"},
-        {"id": "makemytrip", "name": "MakeMyTrip", "enabled": False, "description": "Flight and hotel reservations.", "version": "0.0.0"}
-    ])
-    return plugins

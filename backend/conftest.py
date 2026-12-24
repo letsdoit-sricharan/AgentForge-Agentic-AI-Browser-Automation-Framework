@@ -15,16 +15,7 @@ import pytest
 # Fixtures for the offline end-to-end tests (fixture site, headless page).
 pytest_plugins = ["tests.e2e.fixtures"]
 
-KNOWN_FAILURES = {
-    "app/plugins/bookmyshow/tests/test_phase1_foundation.py::"
-    "test_unavailable_preferred_theatre_is_rejected_without_substitution": (
-        "M7: selection returns 'ambiguous' instead of 'unavailable'"
-    ),
-    "app/plugins/bookmyshow/tests/test_phase1_foundation.py::"
-    "test_sold_out_show_is_rejected_without_substitution": (
-        "M7: selection returns 'selected' for a sold-out show"
-    ),
-}
+KNOWN_FAILURES: dict[str, str] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +78,19 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section("network guard", red=True)
         for address in _blocked_connections:
             terminalreporter.line(f"blocked outbound connection to {address}")
+
+
+@pytest.fixture(autouse=True)
+def no_llm_keys(monkeypatch):
+    """No test may use a real LLM key, even if backend/.env has one.
+
+    With the keys blank every LLM client is a DisabledClient; tests that
+    exercise the LLM path pass a FakeLLMClient or a mocked transport.
+    """
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "LLM_FALLBACK_API_KEY", "")
 
 
 @pytest.fixture(autouse=True)

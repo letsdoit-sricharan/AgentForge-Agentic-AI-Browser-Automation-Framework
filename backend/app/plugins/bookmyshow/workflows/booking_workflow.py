@@ -226,6 +226,10 @@ class BookingWorkflow(Workflow):
         # for this job (or in dry run, the default) the run stops cleanly
         # before the first irreversible step.
         _MAX_RECOVERY_ATTEMPTS = 2
+        # One monitor per run, so each job gets its own LLM budget. Test
+        # doubles without ``for_job`` are used as they are.
+        for_job = getattr(self._monitor, "for_job", None)
+        monitor = for_job() if callable(for_job) else self._monitor
 
         for index, step in enumerate(self.steps):
             if index < resume_from:
@@ -307,14 +311,19 @@ class BookingWorkflow(Workflow):
                         "booking_state": booking_state.to_dict(),
                         "needs_input": True,
                         "question": result.question,
+                        "choices": list((result.data or {}).get("choices") or []),
                         "step": step.name,
                     },
                 )
 
             # Do not retry or invoke LLM recovery if a consequential action or
             # payment-boundary encounter already occurred during this step.
+            # Nor when the request cannot be met on this page (sold out, no
+            # matching theatre...): a retry would only repeat the same answer.
+            unavailable = bool((result.data or {}).get("unavailable"))
             can_attempt_recovery = (
                 not result.success
+                and not unavailable
                 and not _is_irreversible(step)
                 and not booking_state.payment_boundary_reached
                 and not (booking_state.consequential_action_taken and not consequential_before)
@@ -336,7 +345,7 @@ class BookingWorkflow(Workflow):
                     )
 
                     # Ask LLM (or heuristic fallback) for a recovery action
-                    recovery = await self._monitor.analyze_failure_and_recover(
+                    recovery = await monitor.analyze_failure_and_recover(
                         context.page, step.name, result.message
                     )
 
@@ -375,7 +384,7 @@ class BookingWorkflow(Workflow):
                         break
 
                     # DISMISS_MODAL / CLICK_ELEMENT / RETRY — execute then retry step
-                    applied = await self._monitor.execute_recovery(context.page, recovery)
+                    applied = await monitor.execute_recovery(context.page, recovery)
                     if not applied:
                         logger.warning("Recovery action '%s' could not be applied.", recovery.action)
                         # Try next recovery attempt with fresh page state
@@ -419,11 +428,11 @@ class BookingWorkflow(Workflow):
                 emit(WorkflowEventType.WORKFLOW_FAILED, message=msg)
 
                 logger.error("WORKFLOW_FAILED at '%s' after %.2fs", step.name, duration)
-                return WorkflowResult(
-                    success=False,
-                    message=msg,
-                    data={**self._extra_data(context), "booking_state": booking_state.to_dict()},
-                )
+                failure_data = {**self._extra_data(context), "booking_state": booking_state.to_dict()}
+                if unavailable:
+                    failure_data["unavailable"] = True
+                    failure_data["choices"] = list(result.data.get("choices") or [])
+                return WorkflowResult(success=False, message=msg, data=failure_data)
 
             emit(
                 WorkflowEventType.TASK_COMPLETED,

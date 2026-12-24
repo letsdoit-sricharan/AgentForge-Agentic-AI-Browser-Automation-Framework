@@ -12,17 +12,9 @@ import logging
 from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
 
-try:
-    from openai import AsyncOpenAI, RateLimitError
-except ImportError:  # pragma: no cover - optional when running offline/mocked
-    AsyncOpenAI = None  # type: ignore[assignment,misc]
-
-    class RateLimitError(Exception):
-        pass
-
 from app.agent.interfaces import StateEvaluator
 from app.agent.models import AgentSession, EvaluationAction, EvaluationResult, Observation
-from app.core.config import settings
+from app.llm import DisabledClient, LLMClient, LLMError, LLMNotConfigured, job_llm_client
 from app.plugin_framework.errors import BROWSER_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -54,28 +46,23 @@ class LLMWorkflowMonitor(StateEvaluator):
     """
     Evaluates runtime step execution, observes page state on obstacles,
     and synthesizes dynamic recovery actions.
+
+    Without a ``client`` the LLM is not used and only the rule-based
+    heuristics decide. ``for_job`` returns a monitor that uses the
+    configured provider(s) with a fresh per-job budget.
     """
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
-        model: Optional[str] = None,
-        client: Optional[AsyncOpenAI] = None,
+        client: Optional[LLMClient] = None,
         allow_fallback: bool = True,
     ):
-        self.api_key = api_key or settings.OPENAI_API_KEY
-        self.model = model or getattr(settings, "OPENAI_MODEL", "gpt-4o-mini")
-        self._client = client
+        self._client: LLMClient = client if client is not None else DisabledClient()
         self.allow_fallback = allow_fallback
 
-    def _get_client(self) -> AsyncOpenAI:
-        if self._client is not None:
-            return self._client
-        if AsyncOpenAI is None:
-            raise ImportError("The 'openai' package is required for live LLM recovery calls.")
-        if not self.api_key:
-            raise ValueError("OPENAI_API_KEY is not configured.")
-        return AsyncOpenAI(api_key=self.api_key)
+    def for_job(self) -> "LLMWorkflowMonitor":
+        """A monitor for one job run, with its own LLM budget."""
+        return LLMWorkflowMonitor(client=job_llm_client(), allow_fallback=self.allow_fallback)
 
     async def analyze_failure_and_recover(
         self,
@@ -100,8 +87,11 @@ class LLMWorkflowMonitor(StateEvaluator):
         # 2. Ask LLM for diagnosis and recovery
         try:
             return await self._ask_llm_for_recovery(step_name, error_message, page_info)
-        except (RateLimitError, Exception) as exc:
-            logger.warning("LLM recovery request failed (%s), using rule-based heuristics.", exc)
+        except Exception as exc:  # recovery must never crash the workflow
+            if not isinstance(exc, LLMError):
+                logger.exception("Unexpected error in LLM recovery; using rule-based heuristics.")
+            elif not isinstance(exc, LLMNotConfigured):
+                logger.warning("LLM recovery request failed (%s), using rule-based heuristics.", exc)
             if self.allow_fallback:
                 return self._heuristic_recovery(step_name, error_message, page_info)
             raise exc
@@ -173,7 +163,6 @@ class LLMWorkflowMonitor(StateEvaluator):
         page_info: Dict[str, Any],
     ) -> RecoveryAction:
         """Prompts the LLM with the page state to decide recovery."""
-        client = self._get_client()
 
         system_prompt = (
             "You are the autonomous error recovery and workflow monitoring agent for AgentForge.\n"
@@ -198,19 +187,10 @@ class LLMWorkflowMonitor(StateEvaluator):
             f"Page Text Excerpt:\n{page_info.get('visible_text', '')[:600]}"
         )
 
-        completion = await client.beta.chat.completions.parse(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            response_format=RecoveryAction,
+        result = await self._client.complete_json(
+            RecoveryAction, system=system_prompt, user=user_content
         )
-
-        parsed = completion.choices[0].message.parsed
-        if parsed is None:
-            raise ValueError("LLM returned empty recovery decision.")
-        return parsed
+        return result.value
 
     def _heuristic_recovery(
         self,

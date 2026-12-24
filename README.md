@@ -45,7 +45,7 @@ AI_project/
    ```bash
    cp .env.example .env
    ```
-   Modify `.env` to include your LLM provider API keys (e.g., `OPENAI_API_KEY`).
+   Modify `.env` to include your LLM provider API keys (`LLM_API_KEY` and `LLM_MODEL`, optionally a fallback provider; see `backend/.env.example`).
 
 3. Start all services using Docker Compose:
    ```bash

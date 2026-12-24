@@ -22,6 +22,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.plugins.bookmyshow.steps.decision_result import answer_for
 
 
 class SelectMovieStep(BaseBookMyShowStep):
@@ -55,7 +56,11 @@ class SelectMovieStep(BaseBookMyShowStep):
             save_booking_state(context, state)
             return
 
-        await page.select_movie(request.movie)
+        # Normally search_movie already opened the movie page. If not, click
+        # the suggestion by the same rule (and the answer given to search_movie).
+        match = await page.select_movie(request.movie, answer_for(context, "search_movie"))
+        if match.index is None:
+            raise RuntimeError(match.reason)
 
         if not await page.verify_movie_page(request.movie):
             raise RuntimeError(

@@ -20,6 +20,7 @@ from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.interfaces.plugin import Plugin
 from app.plugins.interfaces.plugin_context import PluginContext
 
+from .manifest import BOOKMYSHOW_MANIFEST
 from .metadata import METADATA
 from .models.booking_request import BookingRequest
 from .workflows.booking_workflow import BookingWorkflow
@@ -47,6 +48,11 @@ class BookMyShowPlugin(Plugin):
         Return immutable plugin metadata.
         """
         return METADATA
+
+    @property
+    def manifest(self):
+        """What the core needs to route to and start this plugin (M10)."""
+        return BOOKMYSHOW_MANIFEST
 
     def initialize(
         self,

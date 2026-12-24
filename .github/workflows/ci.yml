@@ -29,7 +29,8 @@ jobs:
       run:
         working-directory: backend
     env:
-      OPENAI_API_KEY: ""
+      LLM_API_KEY: ""
+      LLM_FALLBACK_API_KEY: ""
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4

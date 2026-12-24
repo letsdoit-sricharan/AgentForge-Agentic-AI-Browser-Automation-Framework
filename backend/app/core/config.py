@@ -53,11 +53,26 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
 
     # -----------------------------------------------------------------------
-    # LLM / AI
+    # LLM / AI (app/llm). Optional: with no key the app uses its rules only.
+    # Providers: gemini, groq, openrouter, openai, or any OpenAI-compatible
+    # service with LLM_BASE_URL. A provider needs both a key and a model.
+    # The fallback provider is tried when the primary fails or hits a limit.
     # -----------------------------------------------------------------------
-    OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4o-mini"
-    OPENAI_TIMEOUT_SECONDS: float = 20.0
+    LLM_PROVIDER: str = "gemini"
+    LLM_API_KEY: str = ""
+    LLM_MODEL: str = ""
+    LLM_BASE_URL: str = ""
+    LLM_FALLBACK_PROVIDER: str = "groq"
+    LLM_FALLBACK_API_KEY: str = ""
+    LLM_FALLBACK_MODEL: str = ""
+    LLM_FALLBACK_BASE_URL: str = ""
+    # json_schema | json_object | none; empty = the provider's default.
+    LLM_JSON_MODE: str = ""
+    LLM_TIMEOUT_SECONDS: float = 20.0
+    LLM_MAX_RETRIES: int = 2
+    # Per job (or per API request). 0 calls disables the LLM.
+    LLM_JOB_MAX_CALLS: int = 10
+    LLM_JOB_MAX_TOKENS: int = 40000
     BOOKING_DECISION_MODE: str = "deterministic"
 
     # -----------------------------------------------------------------------
@@ -73,6 +88,9 @@ class Settings(BaseSettings):
     # site (tests/fixture_site); nothing else needs to change.
     # -----------------------------------------------------------------------
     BOOKMYSHOW_BASE_URL: str = "https://in.bookmyshow.com"
+    # The store the price-check plugin searches (M10). Empty: not configured;
+    # tests point it at the local fixture shop.
+    PRICECHECK_STORE_URL: str = ""
 
     # -----------------------------------------------------------------------
     # Artifacts (screenshots, traces, page dumps). Git-ignored.

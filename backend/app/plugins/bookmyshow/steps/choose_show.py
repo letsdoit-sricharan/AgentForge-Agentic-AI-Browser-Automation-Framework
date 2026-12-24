@@ -20,7 +20,12 @@ import logging
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
 from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
-from app.plugins.bookmyshow.selection.policy import SelectionStatus, select_showtime
+from app.plugins.bookmyshow.selection.policy import (
+    SelectionStatus,
+    apply_answer,
+    select_showtime,
+    with_theatre,
+)
 from app.plugins.bookmyshow.selection.selector import ShowtimeSelector
 from app.plugins.bookmyshow.state.booking_state import (
     ExecutionStatus,
@@ -28,6 +33,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     save_booking_state,
 )
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.plugins.bookmyshow.steps.decision_result import answer_for, result_for
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 logger = logging.getLogger(__name__)
@@ -46,7 +52,7 @@ class ChooseShowStep(BaseBookMyShowStep):
     def success_message(self) -> str:
         return "Showtime selected and seat layout confirmed."
 
-    async def perform(self, context: WorkflowContext) -> None:
+    async def perform(self, context: WorkflowContext):
         request = context.input_data.get("booking_request")
         state = ensure_booking_state(context, request)
         show_time = state.constraints.show_time.value
@@ -60,12 +66,15 @@ class ChooseShowStep(BaseBookMyShowStep):
         observer = BookMyShowObserver()
         observation = await observer.collect(context.page)
         state.apply_observation(observation)
-        decision = select_showtime(observation, state.constraints)
+        constraints = state.constraints
+        if state.selected_theatre is not None:
+            # The theatre is already chosen (by the policy or the user's answer).
+            constraints = with_theatre(constraints, state.selected_theatre.label)
+        decision = select_showtime(observation, constraints)
+        decision = apply_answer(decision, answer_for(context, self.name))
         if decision.status != SelectionStatus.SELECTED:
-            state.execution_status = ExecutionStatus.BLOCKED
-            state.failure = decision.reason
-            save_booking_state(context, state)
-            raise RuntimeError(decision.reason)
+            # ask: the job waits for the user; unavailable: explained, not retried
+            return result_for(decision, state, context)
 
         outcome = await ShowtimeSelector(observer).select(
             context.page,

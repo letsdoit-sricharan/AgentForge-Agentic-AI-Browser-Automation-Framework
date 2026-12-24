@@ -1,6 +1,7 @@
 # Run every offline check: lint + all tests.
 # Usage (from anywhere):  powershell -File backend/scripts/check.ps1
-# No network, no API keys: the OpenAI key is blanked for this process only.
+# No network, no API keys: LLM keys are blanked for this process only
+# (the test suite also blanks them itself, see conftest.py).
 
 $ErrorActionPreference = "Stop"
 $backend = Split-Path -Parent $PSScriptRoot
@@ -12,7 +13,8 @@ if (-not (Test-Path $python)) {
 
 Push-Location $backend
 try {
-    $env:OPENAI_API_KEY = ""
+    $env:LLM_API_KEY = ""
+    $env:LLM_FALLBACK_API_KEY = ""
     Write-Host "== Lint (ruff) ==" -ForegroundColor Cyan
     & $python -m ruff check .
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

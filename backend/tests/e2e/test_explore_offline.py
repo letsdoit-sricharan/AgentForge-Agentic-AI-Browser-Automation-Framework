@@ -258,13 +258,6 @@ async def test_restart_resumes_on_the_restored_page(on_fixture_site, tmp_path, m
     assert job.next_step == CONTACT_STEP_INDEX
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "M7: seat policy refuses any map with more free seats than tickets "
-        "(AMBIGUOUS) instead of choosing the best adjacent block"
-    ),
-)
 async def test_request_without_seat_preference_picks_seats(on_fixture_site, job_store):
     booking = {**BOOKING, "seat_preference": None}
     job_store.create("e2e-3", input=booking, dry_run=True, plugin="bookmyshow", workflow="booking_workflow")
@@ -272,3 +265,24 @@ async def test_request_without_seat_preference_picks_seats(on_fixture_site, job_
     job = await JobRunner(job_store, _executor()).run("e2e-3")
 
     assert job.state == JobState.COMPLETED, job.errors
+    picked = [s["label"] for s in _booking_state(job)["selected_seats"]]
+    assert picked == _best_free_pair(SESSION)
+    assert job.next_step == CONTACT_STEP_INDEX
+
+
+def _best_free_pair(session: str) -> list[str]:
+    """The M7 rule, computed from the fixture's own data (not from the policy).
+
+    Two free seats side by side in one row; cheapest category first, then the
+    pair nearest the middle of its row, then the earlier row, then the lower
+    seat numbers.
+    """
+    free = {s["id"] for s in data.seat_map(session) if not s["sold"]}
+    pairs = []
+    for row_index, (row, _category, price, count) in enumerate(data.SEAT_ROWS):
+        middle = (1 + count) / 2
+        for n in range(1, count):
+            if f"{row}{n}" in free and f"{row}{n + 1}" in free:
+                pairs.append(((price, abs(n + 0.5 - middle), row_index, n), [f"{row}{n}", f"{row}{n + 1}"]))
+    assert pairs, "the fixture always has a free pair"
+    return min(pairs)[1]

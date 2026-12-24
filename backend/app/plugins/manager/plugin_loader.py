@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from app.plugins.exceptions import PluginLoadError, PluginValidationError
 from app.plugins.interfaces import Plugin
+from app.plugins.interfaces.manifest import manifest_problems
 
 if TYPE_CHECKING:
     pass
@@ -205,6 +206,8 @@ class PluginLoader:
             errors.append("Plugin missing 'execute' method")
         if not callable(getattr(plugin, "shutdown", None)):
             errors.append("Plugin missing 'shutdown' method")
+
+        errors.extend(manifest_problems(plugin))
 
         if errors:
             raise PluginValidationError(plugin_name, errors)

@@ -25,7 +25,9 @@ from app.plugins.bookmyshow.state.booking_state import (
     ensure_booking_state,
     save_booking_state,
 )
+from app.plugins.bookmyshow.selection.policy import Outcome
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.plugins.bookmyshow.steps.decision_result import answer_for, ask, unavailable
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 from app.plugin_framework.errors import BROWSER_ERRORS
 
@@ -48,7 +50,7 @@ class SearchMovieStep(BaseBookMyShowStep):
     async def perform(
         self,
         context: WorkflowContext,
-    ) -> None:
+    ):
 
         request: BookingRequest = context.input_data[
             "booking_request"
@@ -69,7 +71,14 @@ class SearchMovieStep(BaseBookMyShowStep):
         await save_screenshot(page.page, "05_search_results.png")
 
         logger.info("Suggestions found")
-        await page.select_movie(request.movie)
+        match = await page.select_movie(request.movie, answer_for(context, self.name))
+        if match.outcome is not Outcome.SELECTED:
+            state.failure = None if match.outcome is Outcome.ASK else match.reason
+            save_booking_state(context, state)
+            if match.outcome is Outcome.ASK:
+                choices = "\n".join(f"{i}. {o}" for i, o in enumerate(match.options, 1))
+                return ask(f"{match.reason}\n{choices}\nAnswer with a number or a name.", match.options)
+            return unavailable(match.reason)
         
         logger.info("Selected movie")
         await save_screenshot(page.page, "06_selected_movie.png")

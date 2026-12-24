@@ -34,6 +34,14 @@ class Plugin(ABC):
         """
         raise NotImplementedError
 
+    @property
+    def manifest(self):
+        """
+        Return the plugin's PluginManifest (app.plugins.interfaces.manifest).
+        The loader refuses a plugin without a valid one.
+        """
+        return None
+
     @abstractmethod
     def initialize(
         self,

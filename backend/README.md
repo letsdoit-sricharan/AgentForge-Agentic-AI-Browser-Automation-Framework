@@ -11,7 +11,7 @@ Requires **Python 3.10 or newer** (the project venv uses 3.13). The system Pytho
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m playwright install chromium
-copy .env.example .env        # then fill in values; OPENAI_API_KEY is optional
+copy .env.example .env        # then fill in values; LLM_* keys are optional
 ```
 
 Run every offline check (lint + all tests, no network, no API key used):

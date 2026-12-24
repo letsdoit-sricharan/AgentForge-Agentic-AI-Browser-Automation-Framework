@@ -25,8 +25,20 @@ from app.browser_engine.models.load_state import LoadState
 from app.plugin_framework.pages import BasePage
 from app.plugin_framework.errors import BROWSER_ERRORS
 from app.plugins.bookmyshow.diagnostics import save_screenshot
+from app.plugins.bookmyshow.selection.policy import (
+    Outcome,
+    SelectionStatus,
+    TitleMatch,
+    match_movie_title,
+    resolve_answer,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _title_key(text: str) -> str:
+    """Lower case, letters and digits separated by single spaces (as the click script compares)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]", " ", (text or "").lower())).strip()
 
 
 class MoviePage(BasePage):
@@ -161,44 +173,47 @@ class MoviePage(BasePage):
             await asyncio.sleep(0.3)
         raise RuntimeError("Search suggestions did not appear within 10s.")
 
-    async def select_movie(self, movie_name: str) -> None:
+    async def select_movie(self, movie_name: str, answer: str | None = None) -> TitleMatch:
         """
-        Select a movie from the search results using an exact-match-first algorithm.
-        Falls back to contains-match, then shortest title.
+        Click the search suggestion for ``movie_name`` (see
+        ``policy.match_movie_title``: one exact title, else one title that
+        contains the name). When several match, ``answer`` (the user's reply
+        to the question) picks one; without it nothing is clicked and the
+        AMBIGUOUS match is returned so the step can ask. Unavailable is also
+        returned, never substituted.
         """
         results = await self.get_search_results()
-        if not results:
-            raise RuntimeError(f"No search suggestions found for '{movie_name}'.")
-
-        def normalize(s: str) -> str:
-            # lower, replace non-alphanumeric with spaces, collapse spaces
-            s = s.lower()
-            s = re.sub(r"[^a-z0-9]", " ", s)
-            return re.sub(r"\s+", " ", s).strip()
-
-        normalized_movie = normalize(movie_name)
-        candidates = []
-        for idx, text in enumerate(results):
-            if not text:
-                continue
-            title = text.strip().split("\n")[0].strip()
-            norm_title = normalize(title)
-            candidates.append({"index": idx, "title": norm_title, "original_text": text})
-
-        # 1. Exact match
-        exact = [c for c in candidates if c["title"] == normalized_movie]
-        if exact:
-            match = exact[0]
-        else:
-            # 2. Contains match
-            contains = [c for c in candidates if normalized_movie in c["title"]]
-            if not contains:
-                raise RuntimeError(
-                    f"Could not find movie '{movie_name}' in suggestions. "
-                    f"Available: {[c['title'] for c in candidates]}"
+        decision = match_movie_title(results, movie_name)
+        if decision.outcome is Outcome.ASK and answer:
+            pick = resolve_answer(answer, decision.options)
+            if pick is not None:
+                chosen = decision.options[pick]
+                index = decision.indices[pick]
+                decision = TitleMatch(
+                    SelectionStatus.SELECTED,
+                    f"'{chosen}', as the user answered.",
+                    index=index,
+                    options=[chosen],
+                    indices=[index],
                 )
-            contains.sort(key=lambda c: len(c["title"]))
-            match = contains[0]
+            else:
+                decision = TitleMatch(
+                    decision.status,
+                    f"The answer '{answer}' did not name one of the movies. {decision.reason}",
+                    options=decision.options,
+                    indices=decision.indices,
+                )
+        if decision.outcome is not Outcome.SELECTED or decision.index is None:
+            return decision
+
+        original = results[decision.index] or ""
+        title = original.strip().split("\n")[0].strip()
+        # Two suggestions with the same title: click by the full text.
+        same_title = [
+            t for t in results
+            if t and _title_key(t.strip().split("\n")[0]) == _title_key(title)
+        ]
+        match = {"title": original.strip() if len(same_title) > 1 else _title_key(title)}
 
         logger.debug("select_movie: matched title '%s'", match["title"])
 
@@ -267,6 +282,7 @@ class MoviePage(BasePage):
             href = result.replace("HREF:", "")
             logger.debug("navigating to movie href: %s", href)
             await self.page.goto(href)
+        return decision
 
     # ──────────────────────────────────────────────────────────────────
     # Movie page verification

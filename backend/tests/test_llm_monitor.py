@@ -2,7 +2,7 @@
 Unit tests for LLMWorkflowMonitor (Phase 2 — Dynamic Workflow Monitoring).
 
 Runs fully synchronously with asyncio.run().
-OpenAI is mocked — no network or API key required.
+The LLM is mocked — no network or API key required.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class MockPage:
 
 def _make_monitor(llm_response: Optional[RecoveryAction] = None) -> LLMWorkflowMonitor:
     """Return a monitor with the LLM mocked out."""
-    monitor = LLMWorkflowMonitor(api_key="sk-test", allow_fallback=True)
+    monitor = LLMWorkflowMonitor(allow_fallback=True)
     if llm_response is not None:
         async def _mock_recovery(*args, **kwargs):
             return llm_response
@@ -72,7 +72,7 @@ def _make_monitor(llm_response: Optional[RecoveryAction] = None) -> LLMWorkflowM
 
 def test_heuristic_dismiss_modal():
     """When a 'Not Now' button is visible and LLM fails, heuristic should DISMISS_MODAL."""
-    monitor = LLMWorkflowMonitor(api_key="sk-test", allow_fallback=True)
+    monitor = LLMWorkflowMonitor(allow_fallback=True)
     async def _fail(*args, **kwargs):
         raise Exception("quota")
     monitor._ask_llm_for_recovery = _fail
@@ -89,7 +89,7 @@ def test_heuristic_dismiss_modal():
 
 def test_heuristic_skip_food_already_advanced():
     """When page already shows 'order summary', skip_food step should be SKIP_STEP."""
-    monitor = LLMWorkflowMonitor(api_key="sk-test", allow_fallback=True)
+    monitor = LLMWorkflowMonitor(allow_fallback=True)
     async def _fail(*args, **kwargs):
         raise Exception("quota")
     monitor._ask_llm_for_recovery = _fail
@@ -105,7 +105,7 @@ def test_heuristic_skip_food_already_advanced():
 
 def test_heuristic_format_selection():
     """When 2D/3D format buttons are visible, heuristic should CLICK_ELEMENT."""
-    monitor = LLMWorkflowMonitor(api_key="sk-test", allow_fallback=True)
+    monitor = LLMWorkflowMonitor(allow_fallback=True)
     async def _fail(*args, **kwargs):
         raise Exception("quota")
     monitor._ask_llm_for_recovery = _fail
@@ -122,7 +122,7 @@ def test_heuristic_format_selection():
 
 def test_heuristic_abort_no_match():
     """When no button or text rule matches, heuristic should ABORT."""
-    monitor = LLMWorkflowMonitor(api_key="sk-test", allow_fallback=True)
+    monitor = LLMWorkflowMonitor(allow_fallback=True)
     async def _fail(*args, **kwargs):
         raise Exception("quota")
     monitor._ask_llm_for_recovery = _fail

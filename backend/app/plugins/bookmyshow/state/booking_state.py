@@ -59,6 +59,11 @@ class BookingConstraints:
     theatre: Preference
     show_time: Preference
     seat: Preference
+    # Hard limits (M7). Times are clock strings ('6 PM', '21:30'); the price
+    # is per ticket. None means no limit.
+    earliest_time: str | None = None
+    latest_time: str | None = None
+    max_price: float | None = None
 
 
 @dataclass
@@ -258,22 +263,38 @@ def constraints_from_request(request: Any) -> BookingConstraints:
         movie=parse_constraint_preference(getattr(request, "movie", None), Hardness.HARD),
         show_date=show_date_text,
         ticket_count=ticket_count,
+        # A named theatre, time or seat is binding unless the user softens it
+        # ("prefer ...", or an explicit *_hardness of 'soft'): M7, no substitution.
         theatre=parse_constraint_preference(
             getattr(request, "preferred_theatre", None),
-            Hardness.SOFT,
+            Hardness.HARD,
             getattr(request, "theatre_hardness", None),
         ),
         show_time=parse_constraint_preference(
             getattr(request, "preferred_time", None),
-            Hardness.SOFT,
+            Hardness.HARD,
             getattr(request, "time_hardness", None),
         ),
         seat=parse_constraint_preference(
             getattr(request, "seat_preference", None),
-            Hardness.SOFT,
+            Hardness.HARD,
             getattr(request, "seat_hardness", None),
         ),
+        earliest_time=_text_or_none(getattr(request, "earliest_time", None)),
+        latest_time=_text_or_none(getattr(request, "latest_time", None)),
+        max_price=_price_or_none(getattr(request, "max_price", None)),
     )
+
+
+def _text_or_none(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def _price_or_none(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
 
 
 def booking_state_from_request(request: Any) -> BookingState:

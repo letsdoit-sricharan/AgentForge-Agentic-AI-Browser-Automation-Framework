@@ -50,3 +50,11 @@ class BookingRequest:
     seat_hardness: str | None = None
 
     decision_policy_mode: str | None = None
+
+    # Hard limits: no show before / after these clock times, no seat above
+    # this price per ticket.
+    earliest_time: str | None = None
+
+    latest_time: str | None = None
+
+    max_price: float | None = None

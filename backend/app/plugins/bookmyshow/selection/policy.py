@@ -1,16 +1,43 @@
 """
-Deterministic theatre, showtime, and seat selection.
+Deterministic movie, theatre, showtime and seat selection (constraint solving).
 
-Phase 1 does not ask a model to choose. A preference is used only as a filter.
-When more than one candidate remains, or the preferred option is absent, the
-policy refuses to invent a selection.
+No model chooses here. On a valid observation every decision has exactly one
+of three outcomes (``SelectionDecision.outcome``):
+
+* ``selected``    one option satisfies every constraint and is chosen;
+* ``ask``         several options satisfy the constraints and nothing the user
+                  said separates them (status AMBIGUOUS): the candidates are
+                  the choices to offer;
+* ``unavailable`` no option satisfies the constraints (UNAVAILABLE,
+                  NO_CANDIDATES, INSUFFICIENT_SEATS): the reason names the
+                  constraint that ruled them out. Nothing is substituted.
+
+The remaining statuses (a blocking dialog, an unknown page, the payment
+boundary, a stale or malformed id) mean the page could not be judged at all:
+outcome ``not_evaluated``.
+
+Rules:
+
+1. A named theatre, time or seat is binding (HARD) unless the user softened it
+   ("prefer PVR", or ``*_hardness='soft'``). A soft preference narrows the
+   choice when it can be met; when it cannot, the feasible options are
+   offered (ask), never picked.
+2. The time window (earliest/latest) and the price limit are hard. A price the
+   page does not show cannot pass a price limit at the seat stage; on the
+   showtimes page it is checked only when shown (the seat stage checks again).
+3. N tickets need N free seats side by side in one row (consecutive numbers).
+   Seats are never split. Among the blocks that satisfy the constraints the
+   policy picks: the cheapest category, then the block nearest the middle of
+   its row, then the first row. A seat preference only filters.
+4. Showtimes and theatres are never picked by rank alone: if several remain,
+   ask.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import Enum
 import re
+from dataclasses import dataclass, field, replace
+from enum import Enum
 
 from app.plugins.bookmyshow.state.booking_state import (
     BookingConstraints,
@@ -18,6 +45,7 @@ from app.plugins.bookmyshow.state.booking_state import (
     BrowserStage,
     Candidate,
     Hardness,
+    Preference,
 )
 
 
@@ -35,6 +63,22 @@ class SelectionStatus(str, Enum):
     PAYMENT_BLOCKED = "payment_blocked"
 
 
+class Outcome(str, Enum):
+    SELECTED = "selected"
+    ASK = "ask"
+    UNAVAILABLE = "unavailable"
+    NOT_EVALUATED = "not_evaluated"
+
+
+_OUTCOMES = {
+    SelectionStatus.SELECTED: Outcome.SELECTED,
+    SelectionStatus.AMBIGUOUS: Outcome.ASK,
+    SelectionStatus.UNAVAILABLE: Outcome.UNAVAILABLE,
+    SelectionStatus.NO_CANDIDATES: Outcome.UNAVAILABLE,
+    SelectionStatus.INSUFFICIENT_SEATS: Outcome.UNAVAILABLE,
+}
+
+
 @dataclass
 class SelectionDecision:
     status: SelectionStatus
@@ -47,6 +91,10 @@ class SelectionDecision:
         if self.status == SelectionStatus.SELECTED and self.candidates:
             return self.candidates[0]
         return None
+
+    @property
+    def outcome(self) -> Outcome:
+        return _OUTCOMES.get(self.status, Outcome.NOT_EVALUATED)
 
 
 def _norm(value: str | None) -> str:
@@ -73,6 +121,21 @@ def _blocks(observation: BookingObservation) -> SelectionDecision | None:
     return None
 
 
+def _require_stage(observation: BookingObservation, stage: BrowserStage, what: str) -> SelectionDecision | None:
+    blocked = _blocks(observation)
+    if blocked:
+        return blocked
+    if observation.stage != stage:
+        return SelectionDecision(
+            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
+            reason=f"{what} requires the {stage.value} stage. Observed stage: {observation.stage.value}.",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
 _CLOCK_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\b", re.IGNORECASE)
 
 
@@ -95,6 +158,10 @@ def parse_time_minutes(value: str | None) -> int | None:
     return hour * 60 + minute
 
 
+def _show_minutes(candidate: Candidate) -> int | None:
+    return parse_time_minutes(candidate.show_time or candidate.label)
+
+
 def _time_match_score(preference: str, candidate: Candidate) -> int:
     wanted = _norm(preference)
     observed = _norm(candidate.show_time or candidate.label)
@@ -104,7 +171,7 @@ def _time_match_score(preference: str, candidate: Candidate) -> int:
     if wanted == observed:
         return 2
     wanted_mins = parse_time_minutes(preference)
-    cand_mins = parse_time_minutes(candidate.show_time or candidate.label)
+    cand_mins = _show_minutes(candidate)
     if wanted_mins is not None and cand_mins is not None and wanted_mins == cand_mins:
         return 2
     if wanted in label_norm:
@@ -132,6 +199,74 @@ def _theatre_matches(preference: str, candidate: Candidate) -> bool:
     return _theatre_match_score(preference, candidate) > 0
 
 
+def _value(pref: Preference) -> str | None:
+    if pref.hardness == Hardness.UNSPECIFIED or not pref.value:
+        return None
+    if _norm(pref.value) in {"any", "unspecified"}:
+        return None
+    return pref.value
+
+
+def _window(constraints: BookingConstraints) -> tuple[int | None, int | None]:
+    return parse_time_minutes(constraints.earliest_time), parse_time_minutes(constraints.latest_time)
+
+
+def _in_window(candidate: Candidate, constraints: BookingConstraints) -> bool:
+    lo, hi = _window(constraints)
+    if lo is None and hi is None:
+        return True
+    minutes = _show_minutes(candidate)
+    if minutes is None:
+        return False  # a show whose time cannot be read cannot be shown to be in the window
+    return (lo is None or minutes >= lo) and (hi is None or minutes <= hi)
+
+
+def _window_text(constraints: BookingConstraints) -> str:
+    lo, hi = constraints.earliest_time, constraints.latest_time
+    if lo and hi:
+        return f"between {lo} and {hi}"
+    return f"from {lo}" if lo else f"until {hi}"
+
+
+def _price_ok(candidate: Candidate, constraints: BookingConstraints, *, unknown_ok: bool) -> bool:
+    if constraints.max_price is None:
+        return True
+    if candidate.price is None:
+        return unknown_ok
+    return candidate.price <= constraints.max_price
+
+
+def _money(value: float) -> str:
+    return f"₹{value:g}"
+
+
+def show_satisfies(candidate: Candidate, constraints: BookingConstraints) -> bool:
+    """Whether one listed show meets every showtime constraint (availability aside)."""
+    theatre = _value(constraints.theatre)
+    time = _value(constraints.show_time)
+    if theatre and not _theatre_matches(theatre, candidate):
+        return False
+    if time and not _time_matches(time, candidate):
+        return False
+    return _in_window(candidate, constraints) and _price_ok(candidate, constraints, unknown_ok=True)
+
+
+def describe(candidate: Candidate) -> str:
+    """How a candidate is shown to the user in a question or an explanation."""
+    if candidate.kind == "showtime" and candidate.theatre_label:
+        return f"{candidate.theatre_label}, {candidate.show_time or candidate.label}"
+    return candidate.label
+
+
+def _listing(candidates: list[Candidate], limit: int = 8) -> str:
+    names = [describe(c) for c in candidates[:limit]]
+    more = len(candidates) - len(names)
+    return "; ".join(names) + (f"; and {more} more" if more > 0 else "")
+
+
+# ---------------------------------------------------------------------------
+# Enumeration and ranking
+# ---------------------------------------------------------------------------
 def enumerate_theatre_candidates(observation: BookingObservation) -> list[Candidate]:
     """Enumerate observed theatre candidates, deriving from showtimes only if unnamed."""
     labelled = list(observation.theatre_candidates)
@@ -141,18 +276,20 @@ def enumerate_theatre_candidates(observation: BookingObservation) -> list[Candid
             if not show.theatre_label or show.theatre_label in seen:
                 continue
             seen.add(show.theatre_label)
-            labelled.append(
-                Candidate(
-                    candidate_id=f"{observation.snapshot_id}:theatre:{_norm(show.theatre_label)}",
-                    snapshot_id=observation.snapshot_id,
-                    kind="theatre",
-                    label=show.theatre_label,
-                    dom_index=show.dom_index,
-                    available=show.available,
-                    theatre_label=show.theatre_label,
-                )
-            )
+            labelled.append(_theatre_from_show(observation, show))
     return labelled
+
+
+def _theatre_from_show(observation: BookingObservation, show: Candidate) -> Candidate:
+    return Candidate(
+        candidate_id=f"{observation.snapshot_id}:theatre:{_norm(show.theatre_label)}",
+        snapshot_id=observation.snapshot_id,
+        kind="theatre",
+        label=show.theatre_label or "",
+        dom_index=show.dom_index,
+        available=show.available,
+        theatre_label=show.theatre_label,
+    )
 
 
 def enumerate_showtime_candidates(observation: BookingObservation) -> list[Candidate]:
@@ -166,15 +303,15 @@ def enumerate_seat_candidates(observation: BookingObservation) -> list[Candidate
 
 
 def _rank_key_showtime(candidate: Candidate, constraints: BookingConstraints) -> tuple[int, int, int, int, float]:
-    theatre_pref = constraints.theatre.value if constraints.theatre.hardness != Hardness.UNSPECIFIED else None
-    time_pref = constraints.show_time.value if constraints.show_time.hardness != Hardness.UNSPECIFIED else None
+    theatre_pref = _value(constraints.theatre)
+    time_pref = _value(constraints.show_time)
     t_score = _time_match_score(time_pref, candidate) if time_pref else 0
     th_score = _theatre_match_score(theatre_pref, candidate) if theatre_pref else 0
     avail_score = 1 if candidate.available is True else 0
     proximity = 0
     if time_pref:
         wanted_mins = parse_time_minutes(time_pref)
-        cand_mins = parse_time_minutes(candidate.show_time or candidate.label)
+        cand_mins = _show_minutes(candidate)
         if wanted_mins is not None and cand_mins is not None:
             proximity = -abs(cand_mins - wanted_mins)
     return (t_score, th_score, proximity, avail_score, -(candidate.price if candidate.price is not None else 0.0))
@@ -184,18 +321,11 @@ def rank_showtime_candidates(
     candidates: list[Candidate],
     constraints: BookingConstraints,
 ) -> list[Candidate]:
-    """Rank showtime candidates deterministically according to soft preferences."""
-    return sorted(
-        candidates,
-        key=lambda c: _rank_key_showtime(c, constraints),
-        reverse=True,
-    )
+    """Order showtimes by how well they match the request (for presenting choices)."""
+    return sorted(candidates, key=lambda c: _rank_key_showtime(c, constraints), reverse=True)
 
 
-def _top_ranked_group(
-    candidates: list[Candidate],
-    score_fn,
-) -> list[Candidate]:
+def _top_ranked_group(candidates: list[Candidate], score_fn) -> list[Candidate]:
     if not candidates:
         return []
     scored = [(score_fn(c), c) for c in candidates]
@@ -203,83 +333,106 @@ def _top_ranked_group(
     return [c for score, c in scored if score == best_score]
 
 
-def select_theatre(
-    observation: BookingObservation,
-    constraints: BookingConstraints,
-) -> SelectionDecision:
-    blocked = _blocks(observation)
-    if blocked:
-        return blocked
-    if observation.stage != BrowserStage.SHOWTIME_SELECTION:
-        return SelectionDecision(
-            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
-            reason=f"Theatre selection requires the showtime stage. Observed stage: {observation.stage.value}.",
-        )
+# ---------------------------------------------------------------------------
+# Showtimes and theatres
+# ---------------------------------------------------------------------------
+@dataclass
+class _Solved:
+    """Shows that satisfy every constraint, or the decision explaining why none do."""
 
-    labelled = enumerate_theatre_candidates(observation)
-    if not labelled:
-        return SelectionDecision(
+    shows: list[Candidate]
+    unmet_soft: list[str]
+    refusal: SelectionDecision | None = None
+
+
+def _solve_showtimes(observation: BookingObservation, constraints: BookingConstraints) -> _Solved:
+    pool = enumerate_showtime_candidates(observation)
+    if constraints.show_date and any(item.date_label for item in pool):
+        pool = [item for item in pool if item.date_label in (None, constraints.show_date)]
+    if not pool:
+        return _Solved([], [], SelectionDecision(
             status=SelectionStatus.NO_CANDIDATES,
-            reason="No theatre name was visible, so a theatre was not assumed.",
-        )
-    preference = constraints.theatre
-    if preference.hardness == Hardness.UNSPECIFIED or not preference.value:
-        if len(labelled) == 1:
-            return SelectionDecision(
-                status=SelectionStatus.SELECTED,
-                reason="Exactly one theatre was observed, so it is the unambiguous selection.",
-                candidates=[labelled[0]],
-            )
-        return SelectionDecision(
-            status=SelectionStatus.AMBIGUOUS,
-            reason="No theatre preference was provided and more than one theatre is possible.",
-            candidates=list(labelled),
-        )
+            reason="No showtimes are listed on this page.",
+        ))
 
-    matches = [item for item in labelled if _theatre_matches(preference.value, item)]
-    if not matches:
-        if preference.hardness == Hardness.HARD:
+    unmet_soft: list[str] = []
+    shows = list(pool)
+
+    def narrow(pref: Preference, matches, what: str) -> SelectionDecision | None:
+        nonlocal shows
+        wanted = _value(pref)
+        if not wanted:
+            return None
+        matched = [item for item in shows if matches(wanted, item)]
+        if matched:
+            shows = matched
+            return None
+        if pref.hardness == Hardness.HARD:
             return SelectionDecision(
                 status=SelectionStatus.UNAVAILABLE,
-                reason=f"Hard theatre constraint '{preference.value}' was not in the observed theatres.",
-            )
-        # Soft preference: preserve feasible alternatives instead of returning UNAVAILABLE.
-        if len(labelled) == 1:
-            return SelectionDecision(
-                status=SelectionStatus.SELECTED,
                 reason=(
-                    f"Soft preference '{preference.value}' was absent; "
-                    f"selected the only feasible theatre '{labelled[0].label}'."
+                    f"No show {what} '{wanted}' is listed. Listed: {_listing(shows)}. "
+                    "No other show was substituted."
                 ),
-                candidates=[labelled[0]],
-                soft_fallback_used=True,
+                candidates=rank_showtime_candidates(shows, constraints),
             )
-        return SelectionDecision(
-            status=SelectionStatus.AMBIGUOUS,
-            reason=(
-                f"Soft preference '{preference.value}' was absent; "
-                "feasible alternative theatres remain available."
-            ),
-            candidates=list(labelled),
-            soft_fallback_used=True,
-        )
+        unmet_soft.append(f"{what} '{wanted}'")
+        return None
 
-    ranked = sorted(
-        matches,
-        key=lambda c: _theatre_match_score(preference.value or "", c),
-        reverse=True,
+    refusal = (
+        narrow(constraints.theatre, _theatre_matches, "at")
+        or narrow(constraints.show_time, _time_matches, "at time")
     )
-    top = _top_ranked_group(ranked, lambda c: _theatre_match_score(preference.value or "", c))
-    if len(top) == 1:
-        return SelectionDecision(
-            status=SelectionStatus.SELECTED,
-            reason=f"Theatre '{top[0].label}' matches the requested preference.",
-            candidates=top,
-        )
+    if refusal:
+        return _Solved([], unmet_soft, refusal)
+
+    if constraints.earliest_time or constraints.latest_time:
+        timed = [item for item in shows if _in_window(item, constraints)]
+        if not timed:
+            return _Solved([], unmet_soft, SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
+                reason=(
+                    f"No matching show starts {_window_text(constraints)}. "
+                    f"Matching shows: {_listing(shows)}. No other show was substituted."
+                ),
+                candidates=rank_showtime_candidates(shows, constraints),
+            ))
+        shows = timed
+
+    if constraints.max_price is not None:
+        priced = [item for item in shows if _price_ok(item, constraints, unknown_ok=True)]
+        if not priced:
+            return _Solved([], unmet_soft, SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
+                reason=(
+                    f"Every matching show costs more than {_money(constraints.max_price)} a ticket. "
+                    "No other show was substituted."
+                ),
+                candidates=rank_showtime_candidates(shows, constraints),
+            ))
+        shows = priced
+
+    bookable = [item for item in shows if item.available is True]
+    if not bookable:
+        sold = [item for item in shows if item.available is False]
+        what = "sold out" if sold and len(sold) == len(shows) else "sold out or not confirmed as bookable"
+        return _Solved([], unmet_soft, SelectionDecision(
+            status=SelectionStatus.UNAVAILABLE,
+            reason=f"The matching show(s) are {what}: {_listing(shows)}. No other show was substituted.",
+            candidates=shows,
+        ))
+    return _Solved(bookable, unmet_soft)
+
+
+def _soft_question(solved: _Solved, choices: list[Candidate], kind: str) -> SelectionDecision:
     return SelectionDecision(
         status=SelectionStatus.AMBIGUOUS,
-        reason=f"More than one observed theatre matches '{preference.value}'.",
-        candidates=ranked,
+        reason=(
+            f"The preferred {', '.join(solved.unmet_soft)} is not available. "
+            f"Choose another {kind} or change the request."
+        ),
+        candidates=choices,
+        soft_fallback_used=True,
     )
 
 
@@ -287,101 +440,19 @@ def select_showtime(
     observation: BookingObservation,
     constraints: BookingConstraints,
 ) -> SelectionDecision:
-    blocked = _blocks(observation)
-    if blocked:
-        return blocked
-    if observation.stage != BrowserStage.SHOWTIME_SELECTION:
-        return SelectionDecision(
-            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
-            reason=f"Showtime selection requires the showtime stage. Observed stage: {observation.stage.value}.",
-        )
+    refused = _require_stage(observation, BrowserStage.SHOWTIME_SELECTION, "Showtime selection")
+    if refused:
+        return refused
 
-    pool = enumerate_showtime_candidates(observation)
-    if constraints.show_date:
-        dated = [item for item in pool if item.date_label and item.date_label != constraints.show_date]
-        if dated:
-            pool = [item for item in pool if item.date_label in (None, constraints.show_date)]
+    solved = _solve_showtimes(observation, constraints)
+    if solved.refusal:
+        return solved.refusal
+    ranked = rank_showtime_candidates(solved.shows, constraints)
+    if solved.unmet_soft:
+        return _soft_question(solved, ranked, "show")
 
-    if not pool:
-        return SelectionDecision(
-            status=SelectionStatus.NO_CANDIDATES,
-            reason="No showtime candidates were present in this observation.",
-        )
-
-    available = [item for item in pool if item.available is True]
-    if not available:
-        return SelectionDecision(
-            status=SelectionStatus.UNAVAILABLE,
-            reason="All observed showtimes are sold out or lack confirmed availability.",
-        )
-
-    theatre_pref = constraints.theatre.value if constraints.theatre.hardness != Hardness.UNSPECIFIED else None
-    time_pref = constraints.show_time.value if constraints.show_time.hardness != Hardness.UNSPECIFIED else None
-    soft_fallback_used = False
-
-    # 1. Enforce HARD constraints strictly; rank/prefer SOFT preferences while keeping alternatives.
-    filtered = list(available)
-    if theatre_pref:
-        theatre_matches = [item for item in filtered if _theatre_matches(theatre_pref, item)]
-        if constraints.theatre.hardness == Hardness.HARD:
-            if not theatre_matches:
-                return SelectionDecision(
-                    status=SelectionStatus.UNAVAILABLE,
-                    reason=f"Hard theatre constraint '{theatre_pref}' has no available showtimes.",
-                )
-            filtered = theatre_matches
-        else:
-            if theatre_matches:
-                filtered = theatre_matches
-            else:
-                soft_fallback_used = True
-
-    if time_pref:
-        timed = [item for item in filtered if _time_matches(time_pref, item)]
-        if constraints.show_time.hardness == Hardness.HARD:
-            if not timed:
-                sold = [
-                    item for item in observation.showtime_candidates
-                    if _time_matches(time_pref, item) and item.available is False
-                ]
-                if sold:
-                    return SelectionDecision(
-                        status=SelectionStatus.UNAVAILABLE,
-                        reason=f"Hard showtime constraint '{time_pref}' is sold out or disabled. No other showtime was substituted.",
-                    )
-                return SelectionDecision(
-                    status=SelectionStatus.UNAVAILABLE,
-                    reason=f"Hard showtime constraint '{time_pref}' was not in the available candidates.",
-                )
-            filtered = timed
-        else:
-            if timed:
-                filtered = timed
-            else:
-                soft_fallback_used = True
-
-    if not filtered:
-        return SelectionDecision(
-            status=SelectionStatus.NO_CANDIDATES,
-            reason="No available showtime remained after applying the booking constraints.",
-        )
-
-    ranked = rank_showtime_candidates(filtered, constraints)
-    if soft_fallback_used:
-        if len(ranked) == 1:
-            return SelectionDecision(
-                status=SelectionStatus.SELECTED,
-                reason=f"Soft preference unavailable; selected remaining feasible showtime '{ranked[0].label}'.",
-                candidates=ranked,
-                soft_fallback_used=True,
-            )
-        return SelectionDecision(
-            status=SelectionStatus.AMBIGUOUS,
-            reason="Soft preference was unavailable; ranked feasible alternatives remain.",
-            candidates=ranked,
-            soft_fallback_used=True,
-        )
-
+    theatre_pref = _value(constraints.theatre)
+    time_pref = _value(constraints.show_time)
     top = _top_ranked_group(
         ranked,
         lambda c: (
@@ -392,16 +463,204 @@ def select_showtime(
     if len(top) > 1:
         return SelectionDecision(
             status=SelectionStatus.AMBIGUOUS,
-            reason="More than one showtime matches the request. No arbitrary showtime was selected.",
-            candidates=ranked,
+            reason=f"{len(top)} shows match the request. Which one?",
+            candidates=top,
         )
     return SelectionDecision(
         status=SelectionStatus.SELECTED,
-        reason=f"Selected observed showtime '{top[0].label}'.",
+        reason=f"Selected the only matching show: {describe(top[0])}.",
         candidates=top,
     )
 
 
+def select_theatre(
+    observation: BookingObservation,
+    constraints: BookingConstraints,
+) -> SelectionDecision:
+    """The theatre with a show that satisfies the request.
+
+    Judged from the listed shows when they name their theatre, so a time,
+    window or price constraint narrows the theatres too.
+    """
+    refused = _require_stage(observation, BrowserStage.SHOWTIME_SELECTION, "Theatre selection")
+    if refused:
+        return refused
+
+    labelled = enumerate_theatre_candidates(observation)
+    if not labelled:
+        return SelectionDecision(
+            status=SelectionStatus.NO_CANDIDATES,
+            reason="No theatre name was visible, so a theatre was not assumed.",
+        )
+
+    theatre_pref = _value(constraints.theatre)
+    if any(show.theatre_label for show in observation.showtime_candidates):
+        solved = _solve_showtimes(observation, constraints)
+        if solved.refusal:
+            return replace(solved.refusal, candidates=[])
+        theatres: list[Candidate] = []
+        for show in solved.shows:
+            if not show.theatre_label or any(_norm(t.label) == _norm(show.theatre_label) for t in theatres):
+                continue
+            named = [t for t in labelled if _norm(t.label) == _norm(show.theatre_label)]
+            theatres.append(named[0] if named else _theatre_from_show(observation, show))
+        if solved.unmet_soft:
+            return _soft_question(solved, theatres, "theatre")
+    else:
+        # The page did not tie shows to theatres: judge the theatre names alone.
+        theatres = labelled
+        if theatre_pref:
+            matched = [t for t in labelled if _theatre_matches(theatre_pref, t)]
+            if not matched and constraints.theatre.hardness == Hardness.HARD:
+                return SelectionDecision(
+                    status=SelectionStatus.UNAVAILABLE,
+                    reason=(
+                        f"Theatre '{theatre_pref}' is not listed. Listed: {_listing(labelled)}. "
+                        "No other theatre was substituted."
+                    ),
+                )
+            if not matched:
+                return SelectionDecision(
+                    status=SelectionStatus.AMBIGUOUS,
+                    reason=f"The preferred theatre '{theatre_pref}' is not listed. Choose another theatre.",
+                    candidates=labelled,
+                    soft_fallback_used=True,
+                )
+            theatres = matched
+
+    if theatre_pref:
+        theatres = _top_ranked_group(theatres, lambda c: _theatre_match_score(theatre_pref, c))
+    if len(theatres) == 1:
+        return SelectionDecision(
+            status=SelectionStatus.SELECTED,
+            reason=f"Theatre '{theatres[0].label}' is the only one with a matching show.",
+            candidates=theatres,
+        )
+    return SelectionDecision(
+        status=SelectionStatus.AMBIGUOUS,
+        reason=f"{len(theatres)} theatres have a matching show. Which one?",
+        candidates=theatres,
+    )
+
+
+def with_theatre(constraints: BookingConstraints, theatre: str) -> BookingConstraints:
+    """Constraints narrowed to a theatre already chosen (by the policy or the user)."""
+    return replace(constraints, theatre=Preference(value=theatre, hardness=Hardness.HARD))
+
+
+# ---------------------------------------------------------------------------
+# Movies (search suggestions)
+# ---------------------------------------------------------------------------
+@dataclass
+class TitleMatch:
+    status: SelectionStatus
+    reason: str
+    index: int | None = None
+    options: list[str] = field(default_factory=list)
+    indices: list[int] = field(default_factory=list)  # position of each option in the results
+
+    @property
+    def outcome(self) -> Outcome:
+        return _OUTCOMES.get(self.status, Outcome.NOT_EVALUATED)
+
+
+def _title_words(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]", " ", (text or "").lower())).strip()
+
+
+def match_movie_title(results: list[str], wanted: str) -> TitleMatch:
+    """Pick the search suggestion for ``wanted``: one exact title, else one containing it.
+
+    ``results`` are the suggestion texts (title on the first line). Two exact
+    titles, or no exact title and several containing the name, is a question;
+    no title containing the name is unavailable.
+    """
+    target = _title_words(wanted)
+    titles = [(i, _title_words((text or "").strip().split("\n")[0])) for i, text in enumerate(results) if text]
+    if not target or not titles:
+        return TitleMatch(SelectionStatus.NO_CANDIDATES, f"No search suggestions were shown for '{wanted}'.")
+
+    exact = [i for i, title in titles if title == target]
+    found = exact or [i for i, title in titles if target in title]
+    options = [" - ".join(line.strip() for line in (results[i] or "").strip().split("\n") if line.strip()) for i in found]
+    if not found:
+        shown = ", ".join(title for _, title in titles[:8])
+        return TitleMatch(
+            SelectionStatus.UNAVAILABLE,
+            f"No suggestion matches the movie '{wanted}'. Shown: {shown}. No other movie was substituted.",
+        )
+    if len(found) == 1:
+        kind = "exactly" if exact else "as part of its title"
+        return TitleMatch(
+            SelectionStatus.SELECTED,
+            f"'{options[0]}' is the only suggestion naming '{wanted}' {kind}.",
+            index=found[0],
+            options=options,
+            indices=found,
+        )
+    return TitleMatch(
+        SelectionStatus.AMBIGUOUS,
+        f"{len(found)} movies match '{wanted}'. Which one?",
+        options=options,
+        indices=found,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Answers to a question
+# ---------------------------------------------------------------------------
+def resolve_answer(answer: str | None, options: list[str]) -> int | None:
+    """Index of the option the user's answer names: its number, or its text.
+
+    The text must equal one option (letters and digits compared), or be
+    contained in exactly one.
+    """
+    text = (answer or "").strip()
+    if not text or not options:
+        return None
+    if text.isdigit():  # a bare number is a choice number, never part of a name
+        return int(text) - 1 if 1 <= int(text) <= len(options) else None
+    wanted = _norm(text)
+    if not wanted:
+        return None
+    exact = [i for i, option in enumerate(options) if _norm(option) == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    contained = [i for i, option in enumerate(options) if wanted in _norm(option)]
+    return contained[0] if len(contained) == 1 else None
+
+
+def apply_answer(decision: SelectionDecision, answer: str | None) -> SelectionDecision:
+    """Settle a question (AMBIGUOUS) with the user's answer; anything else is unchanged.
+
+    An answer that names no single choice leaves the question open, with a
+    note, so the user is asked again.
+    """
+    if decision.status != SelectionStatus.AMBIGUOUS or not answer:
+        return decision
+    index = resolve_answer(answer, [describe(c) for c in decision.candidates])
+    if index is None:
+        return replace(
+            decision,
+            reason=f"The answer '{answer}' did not name one of the choices. {decision.reason}",
+        )
+    chosen = decision.candidates[index]
+    return SelectionDecision(
+        status=SelectionStatus.SELECTED,
+        reason=f"Selected {describe(chosen)}, as the user answered.",
+        candidates=[chosen],
+    )
+
+
+def question(decision: SelectionDecision) -> str:
+    """The question for an AMBIGUOUS decision, with numbered choices."""
+    choices = "\n".join(f"{i}. {describe(c)}" for i, c in enumerate(decision.candidates, 1))
+    return f"{decision.reason}\n{choices}\nAnswer with a number or a name."
+
+
+# ---------------------------------------------------------------------------
+# Candidate ids
+# ---------------------------------------------------------------------------
 def resolve_candidate(observation: BookingObservation, candidate_id: str) -> SelectionDecision:
     if not isinstance(candidate_id, str) or not candidate_id.strip():
         return SelectionDecision(
@@ -454,6 +713,9 @@ def candidate_still_current(candidate: Candidate, fresh: BookingObservation) -> 
     return False
 
 
+# ---------------------------------------------------------------------------
+# Seats
+# ---------------------------------------------------------------------------
 def _seat_matches(preference: str, candidate: Candidate) -> bool:
     wanted = _norm(preference)
     if not wanted:
@@ -469,18 +731,71 @@ def _seat_matches(preference: str, candidate: Candidate) -> bool:
     return wanted in haystack
 
 
+def _seat_number(seat: Candidate) -> int | None:
+    number = seat.seat_number or ""
+    return int(number) if number.isdigit() else None
+
+
+def adjacent_blocks(seats: list[Candidate], size: int) -> list[list[Candidate]]:
+    """Every run of ``size`` seats with consecutive numbers in one row (overlapping).
+
+    Consecutive numbers are taken as side by side; an aisle the page does not
+    mark (same numbering across a gap) is not detected.
+    """
+    if size < 1:
+        return []
+    by_row: dict[str, list[Candidate]] = {}
+    for seat in seats:
+        if seat.seat_row and _seat_number(seat) is not None:
+            by_row.setdefault(seat.seat_row, []).append(seat)
+    blocks: list[list[Candidate]] = []
+    for row in by_row:  # first-seen order: the page's row order
+        row_seats = sorted(by_row[row], key=lambda s: _seat_number(s) or 0)
+        for start in range(len(row_seats) - size + 1):
+            block = row_seats[start:start + size]
+            first = _seat_number(block[0]) or 0
+            if all(_seat_number(s) == first + k for k, s in enumerate(block)):
+                blocks.append(block)
+    return blocks
+
+
+def adjacent_runs(seats: list[Candidate], minimum: int) -> list[list[str]]:
+    """Maximal runs of free seats side by side in one row, at least ``minimum`` long."""
+    by_row: dict[str, list[Candidate]] = {}
+    for seat in seats:
+        if seat.seat_row and _seat_number(seat) is not None:
+            by_row.setdefault(seat.seat_row, []).append(seat)
+    runs: list[list[str]] = []
+    for row in sorted(by_row):
+        run: list[Candidate] = []
+        for seat in sorted(by_row[row], key=lambda s: _seat_number(s) or 0):
+            if run and _seat_number(seat) != (_seat_number(run[-1]) or 0) + 1:
+                if len(run) >= minimum:
+                    runs.append([s.label for s in run])
+                run = []
+            run.append(seat)
+        if len(run) >= minimum:
+            runs.append([s.label for s in run])
+    return runs
+
+
+def _block_key(block: list[Candidate], row_numbers: dict[str, tuple[int, int]], row_order: dict[str, int]):
+    prices = [s.price for s in block]
+    price = sum(p for p in prices if p is not None) if all(p is not None for p in prices) else float("inf")
+    row = block[0].seat_row or ""
+    low, high = row_numbers.get(row, (0, 0))
+    middle = (low + high) / 2
+    centre = (sum(_seat_number(s) or 0 for s in block) / len(block))
+    return (price, abs(centre - middle), row_order.get(row, 0))
+
+
 def select_seats(
     observation: BookingObservation,
     constraints: BookingConstraints,
 ) -> SelectionDecision:
-    blocked = _blocks(observation)
-    if blocked:
-        return blocked
-    if observation.stage != BrowserStage.SEAT_SELECTION:
-        return SelectionDecision(
-            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
-            reason=f"Seat selection requires the seat stage. Observed stage: {observation.stage.value}.",
-        )
+    refused = _require_stage(observation, BrowserStage.SEAT_SELECTION, "Seat selection")
+    if refused:
+        return refused
     if observation.anonymous_seat_count and not observation.seat_candidates:
         return SelectionDecision(
             status=SelectionStatus.INSUFFICIENT_OBSERVATION,
@@ -495,38 +810,69 @@ def select_seats(
         )
 
     pool = [item for item in observation.seat_candidates if item.available is True and item.dom_index]
-    preference = constraints.seat.value if constraints.seat.hardness != Hardness.UNSPECIFIED else None
-    if preference and _norm(preference) not in {"any", "unspecified"}:
+    preference = _value(constraints.seat)
+    if preference:
         matched = [item for item in pool if _seat_matches(preference, item)]
         if not matched:
             return SelectionDecision(
                 status=SelectionStatus.UNAVAILABLE,
+                reason=f"No free seat matches '{preference}'. Other seats were not substituted.",
+            )
+        pool = matched
+
+    if constraints.max_price is not None:
+        priced = [item for item in pool if _price_ok(item, constraints, unknown_ok=False)]
+        if not priced:
+            cheapest = min((s.price for s in pool if s.price is not None), default=None)
+            seen = f" The cheapest matching free seat costs {_money(cheapest)}." if cheapest is not None else ""
+            return SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
                 reason=(
-                    f"No available identified seat matched preference '{preference}'. "
+                    f"No free seat costs {_money(constraints.max_price)} or less.{seen} "
                     "Other seats were not substituted."
                 ),
             )
-        pool = matched
+        pool = priced
 
     if len(pool) < count:
         return SelectionDecision(
             status=SelectionStatus.INSUFFICIENT_SEATS,
-            reason=f"Need {count} available identified seats, observed {len(pool)}.",
+            reason=f"Need {count} free seats that match the request; only {len(pool)} are free.",
             candidates=pool,
         )
-    if len(pool) > count:
+
+    blocks = adjacent_blocks(pool, count)
+    if not blocks:
         return SelectionDecision(
-            status=SelectionStatus.AMBIGUOUS,
+            status=SelectionStatus.UNAVAILABLE,
             reason=(
-                f"{len(pool)} identified seats match and {count} were requested. "
-                "No arbitrary subset was selected."
+                f"{len(pool)} matching seats are free, but no {count} of them are side by side "
+                "in one row. Seats were not split."
             ),
             candidates=pool,
         )
+
+    # Every seat of a row, free or not, gives the row's middle.
+    row_numbers: dict[str, tuple[int, int]] = {}
+    row_order: dict[str, int] = {}
+    for seat in observation.seat_candidates:
+        number = _seat_number(seat)
+        if not seat.seat_row or number is None:
+            continue
+        row_order.setdefault(seat.seat_row, len(row_order))
+        low, high = row_numbers.get(seat.seat_row, (number, number))
+        row_numbers[seat.seat_row] = (min(low, number), max(high, number))
+
+    best = min(blocks, key=lambda block: _block_key(block, row_numbers, row_order))
+    labels = ", ".join(s.label for s in best)
+    why = f"matching '{preference}'" if preference else "with no seat preference given"
     return SelectionDecision(
         status=SelectionStatus.SELECTED,
-        reason=f"Selected {count} identified seat(s) from the current observation.",
-        candidates=list(pool),
+        reason=(
+            f"Selected {labels}: {count} seat(s) side by side {why}, "
+            "cheapest first, then nearest the middle of the row."
+        ),
+        candidates=list(best),
     )
 
 
@@ -539,14 +885,9 @@ def select_named_seats(
 
     Every label must appear exactly once on the current seat map and be free.
     """
-    blocked = _blocks(observation)
-    if blocked:
-        return blocked
-    if observation.stage != BrowserStage.SEAT_SELECTION:
-        return SelectionDecision(
-            status=SelectionStatus.INSUFFICIENT_OBSERVATION,
-            reason=f"Seat selection requires the seat stage. Observed stage: {observation.stage.value}.",
-        )
+    refused = _require_stage(observation, BrowserStage.SEAT_SELECTION, "Seat selection")
+    if refused:
+        return refused
     count = constraints.ticket_count
     if count is None or len(labels) != count or len(set(labels)) != len(labels):
         return SelectionDecision(

@@ -12,7 +12,7 @@ import pytest
 
 from app.agent.llm_monitor import RecoveryAction
 from app.browser_engine.exceptions.browser_errors import RecoverableError
-from app.planner.llm_extractor import LLMBookingExtractor
+from app.understanding import parse_rules
 from app.plugin_framework.steps.step_result import StepResult
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins import PluginRegistry
@@ -342,10 +342,10 @@ def test_missing_preferences_are_not_overwritten_with_defaults() -> None:
     assert constraints.seat.value is None
     assert constraints.seat.hardness == Hardness.UNSPECIFIED
 
-    extractor = LLMBookingExtractor(api_key="", allow_fallback=True)
-    extracted = extractor._fallback_extract("Book 2 tickets", date(2026, 8, 15))
-    assert extracted.city == ""
-    assert extracted.movie == ""
+    extracted = parse_rules("Book 2 tickets", date(2026, 8, 15))
+    assert extracted.city is None
+    assert extracted.movie is None
+    assert extracted.show_date is None
     assert extracted.preferred_time is None
     assert extracted.preferred_theatre is None
     assert extracted.seat_preference is None

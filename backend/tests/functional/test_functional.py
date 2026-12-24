@@ -3,7 +3,8 @@ Functional tests for AgentForge.
 
 These exercise real code paths end to end, but stay fully offline:
   * No request ever reaches in.bookmyshow.com (the booking background job is stubbed).
-  * No OpenAI call is ever made (API key forced empty and the client factory blocked).
+  * No LLM call is ever made (keys are blanked by the root conftest; the
+    parse-prompt tests use the heuristic parser).
   * Browser tests run headless Chromium against local HTML files only.
 """
 
@@ -26,20 +27,6 @@ VALID_BOOKING = {
 # ---------------------------------------------------------------------------
 # Safety fixtures
 # ---------------------------------------------------------------------------
-@pytest.fixture(autouse=True)
-def block_llm(monkeypatch):
-    """Guarantee no paid LLM call, even if a key exists in .env."""
-    from app.core.config import settings
-    from app.planner import llm_extractor
-
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "", raising=False)
-
-    def _blocked(self):
-        raise ValueError("LLM client blocked in tests")
-
-    monkeypatch.setattr(llm_extractor.LLMBookingExtractor, "_get_client", _blocked)
-
-
 @pytest.fixture
 def api(monkeypatch):
     """TestClient with the live-browser booking job replaced by a recorder."""
@@ -126,21 +113,37 @@ class TestPromptParsing:
             json={"prompt": "Book 2 tickets for Dune in Mumbai tomorrow"},
         )
         assert r.status_code == 200, r.text
+        assert r.json()["status"] == "complete"
+        assert r.json()["source"] == "rules"
         b = r.json()["booking_input"]
         assert b["ticket_count"] == 2
         assert "mumbai" in b["city"].lower()
         assert "dune" in b["movie"].lower()
         assert b["show_date"] == (date.today() + timedelta(days=1)).isoformat()
 
-    def test_quota_error_maps_to_402(self, api, monkeypatch):
-        from app.planner import llm_extractor
+    def test_incomplete_prompt_asks_instead_of_guessing(self, api):
+        r = api.post("/api/bookings/parse-prompt", json={"prompt": "Book 2 tickets for Dune tomorrow"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "needs_input"
+        assert body["booking_input"] is None
+        assert body["question"]["slot"] == "city"
+        assert body["draft"]["city"] is None
 
-        async def boom(self, prompt, reference_date=None):
-            raise RuntimeError("Error code: 429 insufficient_quota")
+    def test_llm_failure_falls_back_to_rules(self, api, monkeypatch):
+        from app.llm import FakeLLMClient, LLMRateLimited
+        from app.understanding import understander
 
-        monkeypatch.setattr(llm_extractor.LLMBookingExtractor, "parse_prompt", boom)
-        r = api.post("/api/bookings/parse-prompt", json={"prompt": "anything"})
-        assert r.status_code == 402
+        monkeypatch.setattr(
+            understander, "job_llm_client", lambda: FakeLLMClient([LLMRateLimited("free-tier limit")])
+        )
+        r = api.post(
+            "/api/bookings/parse-prompt",
+            json={"prompt": "Book 2 tickets for Dune in Mumbai tomorrow"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "complete"
+        assert r.json()["source"] == "rules"
 
 
 # ---------------------------------------------------------------------------
