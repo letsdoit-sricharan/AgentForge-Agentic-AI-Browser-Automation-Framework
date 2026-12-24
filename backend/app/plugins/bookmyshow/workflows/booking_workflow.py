@@ -254,6 +254,18 @@ class BookingWorkflow(Workflow):
                 )
 
             irreversible = _is_irreversible(step)
+            # Idempotency (M14): an irreversible step this job already
+            # finished (checkpointed) is never run a second time, whatever
+            # resume point or retry brought the run back to it.
+            if (
+                irreversible
+                and control is not None
+                and hasattr(control, "already_done")
+                and await control.already_done(index, step.name)
+            ):
+                logger.info("STEP_SKIPPED | %s already took effect for this job", step.name)
+                continue
+
             reason = block_reason(step, context, irreversible=irreversible)
             # Blocked only for lack of approval (not a dry run): the job can
             # wait for one and continue from this step.

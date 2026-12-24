@@ -122,6 +122,7 @@ def summarize_seat_map(
     summary_categories = []
     for entry in categories.values():
         free_seats = entry.pop("_free_seats")
+        entry["free_seats"] = [seat.label for seat in free_seats]
         entry["adjacent_runs"] = adjacent_runs(free_seats, ticket_count)
         summary_categories.append(entry)
     return {
@@ -141,12 +142,14 @@ def validate_choice(
     chosen_option_id: str | None,
     seats: list[str] | None,
     ticket_count: int,
+    max_price: float | None = None,
 ) -> dict[str, Any]:
     """Return the chosen option, or raise ChoiceError saying why it cannot be committed.
 
     The seats must be exactly ``ticket_count`` distinct seats that were free
-    when the seat map was explored. They are checked again on the live page
-    before anything is clicked.
+    when the seat map was explored and, with ``max_price``, none may cost
+    more than that. They are checked again on the live page before anything
+    is clicked.
     """
     if not chosen_option_id:
         raise ChoiceError("No option was chosen. Explore first, then choose one of its options.")
@@ -174,4 +177,19 @@ def validate_choice(
     taken = [s for s in seats if s not in free]
     if taken:
         raise ChoiceError(f"Not free when explored: {', '.join(taken)}.")
+    if max_price is not None:
+        prices = explored_seat_prices(seat_map)
+        dear = [s for s in seats if prices.get(s) is not None and prices[s] > max_price]
+        if dear:
+            listed = ", ".join(f"{s} (₹{prices[s]:g})" for s in dear)
+            raise ChoiceError(f"Seat(s) {listed} cost more than the limit of ₹{max_price:g} a ticket.")
     return option
+
+
+def explored_seat_prices(seat_map: dict[str, Any]) -> dict[str, float | None]:
+    """Seat label -> its category's price, from an explored seat map."""
+    prices: dict[str, float | None] = {}
+    for category in seat_map.get("categories") or []:
+        for label in category.get("free_seats") or []:
+            prices[label] = category.get("price")
+    return prices

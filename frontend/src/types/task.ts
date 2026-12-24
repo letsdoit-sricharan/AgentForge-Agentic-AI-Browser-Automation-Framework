@@ -139,3 +139,34 @@ export interface PluginInfo {
   conversational: boolean;
   commit_workflow: string | null;
 }
+
+/** One line of a job's trace (M14), oldest first. */
+export interface TraceEntry {
+  at: string | null;
+  kind: string;
+  step: string | null;
+  text: string;
+  data: Record<string, unknown>;
+}
+
+export interface LimitUse {
+  used?: number;
+  max: number;
+}
+
+export interface JobTrace {
+  job_id: string;
+  plugin: string;
+  workflow: string;
+  state: string;
+  dry_run: boolean;
+  usage: { runs: number; run_seconds: number; llm_calls: number; llm_tokens: number; llm_cost_usd: number };
+  limits: Record<string, LimitUse>;
+  timeline: TraceEntry[];
+  screenshots: Screenshot[];
+}
+
+export interface TaskTrace {
+  task_id: string;
+  jobs: JobTrace[];
+}

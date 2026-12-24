@@ -820,8 +820,16 @@ def select_seats(
             )
         pool = matched
 
-    if constraints.max_price is not None:
+    if constraints.max_price is not None and len(pool) >= count:
         priced = [item for item in pool if _price_ok(item, constraints, unknown_ok=False)]
+        if not priced and all(s.price is None for s in pool):
+            return SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
+                reason=(
+                    "The seat prices cannot be read on the page, so no seat can be checked "
+                    f"against the limit of {_money(constraints.max_price)} a ticket. Nothing was selected."
+                ),
+            )
         if not priced:
             cheapest = min((s.price for s in pool if s.price is not None), default=None)
             seen = f" The cheapest matching free seat costs {_money(cheapest)}." if cheapest is not None else ""
@@ -918,6 +926,29 @@ def select_named_seats(
                 "Other seats were not substituted."
             ),
         )
+    # The price limit is checked on the live page, right before any click: a
+    # seat whose price cannot be read cannot be shown to be within it.
+    if constraints.max_price is not None:
+        unknown = [item.label for item in chosen if item.price is None]
+        if unknown:
+            return SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
+                reason=(
+                    f"The price of seat(s) {', '.join(unknown)} cannot be read on the page, "
+                    f"so it cannot be checked against the limit of {_money(constraints.max_price)} "
+                    "a ticket. Nothing was selected."
+                ),
+            )
+        dear = [item for item in chosen if not _price_ok(item, constraints, unknown_ok=False)]
+        if dear:
+            listed = ", ".join(f"{item.label} ({_money(item.price)})" for item in dear)
+            return SelectionDecision(
+                status=SelectionStatus.UNAVAILABLE,
+                reason=(
+                    f"Seat(s) {listed} cost more than the limit of "
+                    f"{_money(constraints.max_price)} a ticket. Nothing was selected."
+                ),
+            )
     return SelectionDecision(
         status=SelectionStatus.SELECTED,
         reason=f"Selected the {count} chosen seat(s).",

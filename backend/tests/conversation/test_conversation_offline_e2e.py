@@ -52,6 +52,21 @@ def test_a_booking_conversation_on_the_fixture_site(api, on_fixture_site, job_st
     assert [s["label"] for s in out["booking_state"]["selected_seats"]] == seats
     assert job_store.get(task["commit_job_id"]).dry_run is True
 
+    # M14: each job's trace shows its real steps, checkpoints and the gate.
+    explore, commit = _ok(api.get(f"/api/tasks/{tid}/trace"))["jobs"]
+    succeeded = [e["step"] for e in explore["timeline"] if e["kind"] == "step_succeeded"]
+    assert succeeded == ["open_homepage", "select_city", "search_movie", "select_movie",
+                         "choose_date", "collect_options"]
+    checkpoints = [e["step"] for e in commit["timeline"] if e["kind"] == "checkpoint"]
+    assert checkpoints == ["open_chosen_show", "choose_seats", "skip_food"]
+    ended = [e for e in commit["timeline"] if e["kind"] == "workflow_ended"]
+    assert len(ended) == 1 and "Stopped before irreversible step 'contact_details'" in ended[0]["text"]
+    assert commit["usage"]["runs"] == 1 and commit["usage"]["llm_calls"] == 0
+    assert 0 < commit["usage"]["run_seconds"] < commit["limits"]["run_seconds"]["max"]
+    assert [s["step"] for s in commit["screenshots"]][-1] == "end"
+    metrics = _ok(api.get("/api/metrics"))
+    assert metrics["finished"] == 2 and metrics["success_rate"] == 1.0
+
     # The stream replays both jobs' steps, then the task, and ends.
     with api.stream("GET", f"/api/tasks/{tid}/stream") as response:
         body = "".join(response.iter_text())

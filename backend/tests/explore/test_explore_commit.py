@@ -166,7 +166,8 @@ def test_seat_map_summary_by_category():
     assert summary["free_seats"] == ["A1", "A2", "A4", "L5", "L6"]  # unknown availability is not free
     by_name = {c["name"]: c for c in summary["categories"]}
     assert by_name["EXECUTIVE"] == {
-        "name": "EXECUTIVE", "price": 180.0, "total": 4, "free": 3, "adjacent_runs": [["A1", "A2"]],
+        "name": "EXECUTIVE", "price": 180.0, "total": 4, "free": 3, "free_seats": ["A1", "A2", "A4"],
+        "adjacent_runs": [["A1", "A2"]],
     }
     assert by_name["RECLINER"]["free"] == 2 and by_name["RECLINER"]["adjacent_runs"] == [["L5", "L6"]]
     assert summary["observed_theatre"] == "Starlight" and summary["ticket_count"] == 2

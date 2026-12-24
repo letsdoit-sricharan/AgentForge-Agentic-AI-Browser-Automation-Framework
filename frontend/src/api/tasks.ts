@@ -1,5 +1,5 @@
 import { apiClient, apiUrl } from '@/api/client';
-import type { PluginInfo, Screenshot, StepEvent, TaskView } from '@/types/task';
+import type { PluginInfo, Screenshot, StepEvent, TaskTrace, TaskView } from '@/types/task';
 
 /** Today's date where the user is (YYYY-MM-DD), so "tomorrow" means their tomorrow. */
 export const localToday = (now: Date = new Date()): string => {
@@ -27,6 +27,8 @@ export const tasksApi = {
 
   screenshots: async (id: string): Promise<Screenshot[]> =>
     (await apiClient.get(`${base}/${id}/screenshots`)).data,
+
+  trace: async (id: string): Promise<TaskTrace> => (await apiClient.get(`${base}/${id}/trace`)).data,
 
   plugins: async (): Promise<PluginInfo[]> => (await apiClient.get('/api/plugins')).data,
 };

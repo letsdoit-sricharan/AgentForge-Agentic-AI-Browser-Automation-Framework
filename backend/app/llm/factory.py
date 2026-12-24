@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from app.llm.budget import LLMBudget
+from app.llm.budget import LLMBudget, current_job_budget
 from app.llm.client import BudgetedClient, DisabledClient, FallbackClient, LLMClient
 from app.llm.openai_compat import PRESETS, OpenAICompatibleClient, ProviderConfig
 
@@ -93,7 +93,15 @@ def build_llm_client(settings=None) -> LLMClient:
 
 
 def job_llm_client(settings=None) -> BudgetedClient:
-    """A client with a fresh budget, for one job or one API request."""
+    """A client with the running job's budget, or a fresh one outside a job.
+
+    Inside a job (the runner sets ``current_job_budget``) every client shares
+    the job's budget, so its limits hold for the whole job. Outside one (an
+    API request) each client gets its own budget.
+    """
     if settings is None:
         from app.core.config import settings
-    return BudgetedClient(build_llm_client(settings), LLMBudget.from_settings(settings))
+    budget = current_job_budget.get()
+    if budget is None:
+        budget = LLMBudget.from_settings(settings)
+    return BudgetedClient(build_llm_client(settings), budget)

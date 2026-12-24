@@ -72,9 +72,11 @@ class BudgetedClient(LLMClient):
             raise
         except LLMError as exc:
             used = exc.usage if exc.usage is not None and exc.usage.calls else LLMUsage(calls=1)
-            self.budget.charge(used)
+            self.budget.charge(used, provider=self.inner.name, error=type(exc).__name__)
             raise
-        self.budget.charge(result.usage)
+        self.budget.charge(
+            result.usage, provider=result.provider or self.inner.name, model=result.model
+        )
         return result
 
 

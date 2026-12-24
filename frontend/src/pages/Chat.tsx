@@ -6,6 +6,7 @@ import { Composer } from '@/components/chat/Composer';
 import { OptionCards } from '@/components/chat/OptionCards';
 import { ResultView } from '@/components/chat/ResultView';
 import { StepProgress } from '@/components/chat/StepProgress';
+import { TraceView } from '@/components/chat/TraceView';
 import { Transcript } from '@/components/chat/Transcript';
 import { useTask } from '@/hooks/useTask';
 import type { Stage } from '@/types/task';
@@ -140,6 +141,7 @@ export const Chat: React.FC = () => {
       {task && (task.explore_job_id || task.commit_job_id) && (
         <aside className="chat-side">
           <StepProgress task={task} steps={t.steps} screenshots={t.screenshots} />
+          <TraceView key={task.request_id} taskId={task.request_id} />
         </aside>
       )}
 

@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from app.plugins.bookmyshow.explore.options import ChoiceError, validate_choice
 from app.plugins.bookmyshow.models.request_fields import ExploreInput
+from app.plugins.bookmyshow.state.booking_state import ticket_price_limit
 from app.plugins.interfaces.manifest import ChoiceRejected, ConversationSpec, InputRejected, Understood
 from app.understanding import TaskDraft, Understander
 
@@ -61,7 +62,9 @@ def build_commit_input(
     """The commit job's input, or ChoiceRejected saying why it cannot start."""
     request = ExploreInput.model_validate(explore_input)
     try:
-        option = validate_choice(explored, option_id, seats, request.ticket_count)
+        option = validate_choice(
+            explored, option_id, seats, request.ticket_count, ticket_price_limit(request.max_price)
+        )
     except ChoiceError as exc:
         raise ChoiceRejected(str(exc)) from exc
     return {

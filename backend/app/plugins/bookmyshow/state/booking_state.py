@@ -282,8 +282,18 @@ def constraints_from_request(request: Any) -> BookingConstraints:
         ),
         earliest_time=_text_or_none(getattr(request, "earliest_time", None)),
         latest_time=_text_or_none(getattr(request, "latest_time", None)),
-        max_price=_price_or_none(getattr(request, "max_price", None)),
+        max_price=ticket_price_limit(getattr(request, "max_price", None)),
     )
+
+
+def ticket_price_limit(requested: Any = None) -> float:
+    """The most one ticket may cost: the request's ``max_price``, never above
+    ``settings.MAX_TICKET_PRICE`` (M14). A request cannot raise the ceiling."""
+    from app.core.config import settings
+
+    ceiling = float(settings.MAX_TICKET_PRICE)
+    asked = _price_or_none(requested)
+    return ceiling if asked is None else min(asked, ceiling)
 
 
 def _text_or_none(value: Any) -> str | None:

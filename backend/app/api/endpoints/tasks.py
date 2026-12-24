@@ -16,6 +16,9 @@ driven by plugin manifests; no plugin is named in this file.
                                        the steps of its jobs and their screenshots
     GET  /api/tasks/{id}/screenshots   the screenshots of its jobs (M13)
     GET  /api/tasks/{id}/screenshots/{job id}/{index}   one screenshot (JPEG)
+    GET  /api/tasks/{id}/trace         each job's readable trace: state changes,
+                                       steps, LLM calls, limits, usage (M14)
+    GET  /api/metrics                  success rate, durations, LLM use (M14)
 
 The stages and how they follow the job machine are in app/conversation.
 """
@@ -41,8 +44,9 @@ from app.conversation import (
     TaskRejected,
     get_task_store,
 )
+from app.jobs.observability import job_metrics, job_trace
 from app.jobs.runner import JobRunner, recover_interrupted_jobs
-from app.jobs.screenshots import list_screenshots, screenshot_file
+from app.jobs.screenshots import list_screenshots, prune_screenshots, screenshot_file
 from app.jobs.store import get_job_store
 from app.routing import PluginRouter
 from app.runtime.events.global_bus import get_execution_events
@@ -51,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 plugins_router = APIRouter()
 tasks_router = APIRouter()
+metrics_router = APIRouter()
 
 
 @plugins_router.get("", summary="Installed plugins and their manifests")
@@ -135,6 +140,16 @@ async def _run_task(request_id: str) -> None:
     job = await JobRunner(get_job_store(), execute_job_in_browser).run(request_id)
     if job is not None:
         logger.info("Job left in state %s", job.state.value, extra={"request_id": request_id})
+    clean_up_screenshots()
+
+
+def clean_up_screenshots() -> list[str]:
+    """Delete the screenshots of finished jobs past the keep period; never raises."""
+    try:
+        return prune_screenshots(get_job_store())
+    except Exception:
+        logger.exception("Could not clean up old screenshots")
+        return []
 
 
 # Strong references to jobs resumed at startup (asyncio keeps only weak ones).
@@ -294,6 +309,26 @@ async def task_screenshot(request_id: str, job_id: str, index: int) -> FileRespo
     if path is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such screenshot.")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@tasks_router.get("/{request_id}/trace", summary="Each job's readable trace and usage")
+async def task_trace(request_id: str) -> dict[str, Any]:
+    task = _task_or_404(_service(), request_id)
+    store = get_job_store()
+    jobs = []
+    for job_id in _job_ids(task):
+        job = store.get(job_id)
+        if job is None:
+            continue
+        found = job_trace(store, job)
+        found["screenshots"] = [_shot(request_id, job_id, s) for s in list_screenshots(job_id)]
+        jobs.append(found)
+    return {"task_id": request_id, "jobs": jobs}
+
+
+@metrics_router.get("", summary="Success rate, durations and LLM use over all jobs")
+async def metrics() -> dict[str, Any]:
+    return job_metrics(get_job_store())
 
 
 def _sse(kind: str, data: dict[str, Any]) -> str:

@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.endpoints import tasks
 from app.core.config import settings
-from app.core.logger import logger
+from app.core.logger import configure_logging, logger
 
 
 @asynccontextmanager
@@ -23,12 +23,14 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     """
     Manage application startup and shutdown.
 
-    On startup: log version/environment banner.
+    On startup: set up logging (app.core.logger), log the version banner,
+    resume interrupted jobs and delete expired job screenshots.
     On shutdown: log graceful shutdown message.
 
     Extend this coroutine to initialise shared resources (database pools,
     browser engine, agent runtime) when they are needed.
     """
+    configure_logging(settings)
     logger.info("=" * 60)
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     logger.info(f"Environment: {settings.ENVIRONMENT}")
@@ -36,6 +38,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
 
     if settings.JOBS_RESUME_ON_STARTUP:
         tasks.resume_interrupted_jobs()
+    tasks.clean_up_screenshots()
 
     yield
 
@@ -80,6 +83,7 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"])
 app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"])
+app.include_router(tasks.metrics_router, prefix="/api/metrics", tags=["Platform"])
 
 # ---------------------------------------------------------------------------
 # Root & health endpoints

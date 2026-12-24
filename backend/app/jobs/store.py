@@ -7,6 +7,11 @@ State changes go through :meth:`JobStore.transition`, which checks the move
 against :data:`app.jobs.states.TRANSITIONS` and writes it in one transaction
 together with an audit row.
 
+Each job also has a trace (``job_events``, M14): what happened while it ran
+(steps, LLM calls, limits hit, run start and end), oldest first. It is the
+job's readable record, its LLM usage and run time are summed from it, and
+the steps it shows as succeeded are never run again.
+
 The URL comes from ``settings.DATABASE_URL``: SQLite in development,
 Postgres in production (``postgresql+psycopg2://...``). Tables are created on
 first use; schema migrations are not handled yet.
@@ -30,6 +35,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    func,
     select,
 )
 from sqlalchemy.orm import sessionmaker
@@ -41,6 +47,13 @@ from app.jobs.states import IllegalTransition, JobState, can_transition
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    """SQLite returns naive datetimes; every stored time is UTC."""
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 def json_safe(value: Any) -> Any:
@@ -87,6 +100,36 @@ class JobTransitionRow(Base):
     to_state = Column(String(32), nullable=False)
     reason = Column(Text, nullable=True)
     at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+
+class JobEventRow(Base):
+    __tablename__ = "job_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(String(64), ForeignKey("jobs.id"), nullable=False, index=True)
+    at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    kind = Column(String(32), nullable=False)
+    step = Column(String(64), nullable=True)
+    message = Column(Text, nullable=True)
+    data = Column(JSON, nullable=False, default=dict)
+
+
+# Trace event kinds (JobEvent.kind).
+RUN_STARTED = "run_started"
+RUN_ENDED = "run_ended"
+STEP_STARTED = "step_started"
+STEP_SUCCEEDED = "step_succeeded"
+STEP_FAILED = "step_failed"
+STEP_SKIPPED = "step_skipped"
+NEEDS_INPUT = "needs_input"
+RECOVERY = "recovery"
+WORKFLOW_ENDED = "workflow_ended"
+# Written with the checkpoint, in one transaction: the step took effect.
+CHECKPOINT = "checkpoint"
+LLM_CALL = "llm_call"
+LLM_REFUSED = "llm_refused"
+LIMIT_REACHED = "limit_reached"
+NOTE = "note"
 
 
 # Columns that update()/transition() may change. ``state`` is not here: it
@@ -156,8 +199,8 @@ class Job:
             answers=dict(row.answers or {}),
             result=row.result,
             errors=list(row.errors or []),
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+            created_at=_aware(row.created_at),
+            updated_at=_aware(row.updated_at),
         )
 
 
@@ -170,6 +213,38 @@ class Transition:
     from_state: JobState | None
     to_state: JobState
     reason: str | None
+    at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class JobEvent:
+    """One entry of a job's trace."""
+
+    kind: str
+    step: str | None = None
+    message: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+    at: datetime | None = None
+
+
+@dataclass
+class JobUsage:
+    """What a job has used so far, summed over all its runs."""
+
+    runs: int = 0
+    run_seconds: float = 0.0
+    llm_calls: int = 0
+    llm_tokens: int = 0
+    llm_cost_usd: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "runs": self.runs,
+            "run_seconds": round(self.run_seconds, 3),
+            "llm_calls": self.llm_calls,
+            "llm_tokens": self.llm_tokens,
+            "llm_cost_usd": round(self.llm_cost_usd, 6),
+        }
 
 
 class JobStore:
@@ -184,7 +259,8 @@ class JobStore:
         self._engine = create_engine(url, **kwargs)
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False)
         Base.metadata.create_all(
-            self._engine, tables=[JobRow.__table__, JobTransitionRow.__table__]
+            self._engine,
+            tables=[JobRow.__table__, JobTransitionRow.__table__, JobEventRow.__table__],
         )
 
     def dispose(self) -> None:
@@ -221,9 +297,55 @@ class JobStore:
                     JobState(r.from_state) if r.from_state else None,
                     JobState(r.to_state),
                     r.reason,
+                    _aware(r.at),
                 )
                 for r in s.scalars(stmt)
             ]
+
+    def events(self, job_id: str, kinds: Iterable[str] | None = None) -> list[JobEvent]:
+        """The job's trace, oldest first (optionally only some kinds)."""
+        stmt = select(JobEventRow).where(JobEventRow.job_id == job_id).order_by(JobEventRow.id)
+        if kinds is not None:
+            stmt = stmt.where(JobEventRow.kind.in_(list(kinds)))
+        with self._sessions() as s:
+            return [
+                JobEvent(r.kind, r.step, r.message, dict(r.data or {}), _aware(r.at))
+                for r in s.scalars(stmt)
+            ]
+
+    def succeeded_steps(self, job_id: str) -> set[str]:
+        """Steps checkpointed as finished. An irreversible one is never run again."""
+        return {e.step for e in self.events(job_id, [CHECKPOINT]) if e.step}
+
+    def usage(self, job_id: str) -> JobUsage:
+        """What the job used over all its runs (summed from its trace)."""
+        return self.usage_by_job([job_id]).get(job_id, JobUsage())
+
+    def usage_by_job(self, job_ids: Iterable[str] | None = None) -> dict[str, JobUsage]:
+        """Usage of many jobs in one query (every job when ``job_ids`` is None)."""
+        stmt = select(JobEventRow.job_id, JobEventRow.kind, JobEventRow.data).where(
+            JobEventRow.kind.in_([RUN_STARTED, RUN_ENDED, LLM_CALL])
+        )
+        if job_ids is not None:
+            stmt = stmt.where(JobEventRow.job_id.in_(list(job_ids)))
+        found: dict[str, JobUsage] = {}
+        with self._sessions() as s:
+            for job_id, kind, data in s.execute(stmt):
+                used = found.setdefault(job_id, JobUsage())
+                data = data or {}
+                if kind == RUN_STARTED:
+                    used.runs += 1
+                elif kind == RUN_ENDED:
+                    used.run_seconds += float(data.get("seconds") or 0)
+                else:
+                    used.llm_calls += int(data.get("calls") or 0)
+                    used.llm_tokens += int(data.get("tokens") or 0)
+                    used.llm_cost_usd += float(data.get("cost_usd") or 0)
+        return found
+
+    def count_events(self, kind: str) -> int:
+        with self._sessions() as s:
+            return int(s.scalar(select(func.count(JobEventRow.id)).where(JobEventRow.kind == kind)) or 0)
 
     # ----------------------------------------------------------------- writes
     def create(
@@ -255,13 +377,25 @@ class JobStore:
             s.flush()
             return Job._from_row(row)
 
-    def update(self, job_id: str, **fields: Any) -> Job:
-        """Change job fields without changing its state."""
+    def update(self, job_id: str, *, event: JobEvent | None = None, **fields: Any) -> Job:
+        """Change job fields without changing its state.
+
+        ``event`` is added to the trace in the same transaction.
+        """
         with self._sessions.begin() as s:
             row = self._lock(s, job_id)
             self._apply(row, fields)
+            if event is not None:
+                s.add(self._event_row(job_id, event))
             s.flush()
             return Job._from_row(row)
+
+    def add_event(self, job_id: str, event: JobEvent) -> None:
+        """Append to the job's trace."""
+        with self._sessions.begin() as s:
+            if s.get(JobRow, job_id) is None:
+                raise JobNotFound(job_id)
+            s.add(self._event_row(job_id, event))
 
     def transition(
         self,
@@ -296,6 +430,17 @@ class JobStore:
             return Job._from_row(row)
 
     # ---------------------------------------------------------------- helpers
+    @staticmethod
+    def _event_row(job_id: str, event: JobEvent) -> JobEventRow:
+        return JobEventRow(
+            job_id=job_id,
+            at=event.at or _now(),
+            kind=event.kind,
+            step=(event.step or None) and str(event.step)[:64],
+            message=event.message,
+            data=json_safe(event.data or {}),
+        )
+
     @staticmethod
     def _lock(s, job_id: str) -> JobRow:
         row = s.get(JobRow, job_id, with_for_update=True)

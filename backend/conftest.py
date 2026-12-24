@@ -136,6 +136,16 @@ def job_screenshots(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def log_files(tmp_path, monkeypatch):
+    """Log files (M14) go to the test's own folder, never backend/logs/."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(settings, "LOG_TO_FILE", False)
+    return tmp_path / "logs"
+
+
+@pytest.fixture(autouse=True)
 def task_store():
     """Every test gets its own empty conversation store (M12), never agentforge.db."""
     from app.conversation.store import TaskStore, set_task_store

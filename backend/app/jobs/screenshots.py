@@ -8,7 +8,9 @@ job's step events; it knows no plugin. A failed screenshot is logged and
 never fails the job.
 
 Screenshots can show what was typed into the page (for example contact
-details on a checkout page). They are served only through the task API.
+details on a checkout page). They are served only through the task API, and
+:func:`prune_screenshots` deletes those of finished jobs after
+``JOB_SCREENSHOTS_KEEP_DAYS`` (M14).
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -76,6 +80,43 @@ def screenshot_file(job_id: str, index: int) -> Optional[Path]:
         if path.name.startswith(prefix) and _FILE.match(path.name):
             return path
     return None
+
+
+def prune_screenshots(store: Any, now: Optional[datetime] = None) -> list[str]:
+    """Delete the screenshots of finished jobs older than the keep period.
+
+    A job's folder goes once the job is final and last changed more than
+    ``JOB_SCREENSHOTS_KEEP_DAYS`` ago; a folder whose job no longer exists
+    goes once it is that old itself. Jobs still running or waiting keep
+    theirs. Returns the job ids whose folders were deleted.
+    """
+    days = int(settings.JOB_SCREENSHOTS_KEEP_DAYS)
+    root = Path(settings.JOB_SCREENSHOTS_DIR)
+    if days <= 0 or not root.is_dir():
+        return []
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    removed: list[str] = []
+    for folder in root.iterdir():
+        if not folder.is_dir() or not _JOB_ID.match(folder.name):
+            continue  # not ours: never touched
+        job = store.get(folder.name)
+        if job is not None:
+            changed = job.updated_at or job.created_at
+            if not job.state.is_final or changed is None or changed > cutoff:
+                continue
+        else:
+            modified = datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)
+            if modified > cutoff:
+                continue
+        try:
+            shutil.rmtree(folder)
+        except OSError as exc:
+            logger.warning("Could not delete the screenshots of job %s: %s", folder.name, exc)
+            continue
+        removed.append(folder.name)
+    if removed:
+        logger.info("Deleted the screenshots of %d finished job(s)", len(removed))
+    return removed
 
 
 class ScreenshotRecorder(EventHandler):

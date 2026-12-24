@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     # Per job (or per API request). 0 calls disables the LLM.
     LLM_JOB_MAX_CALLS: int = 10
     LLM_JOB_MAX_TOKENS: int = 40000
+    # Dollars of paid LLM calls per job. Calls that cost nothing (free tiers)
+    # never count against it.
+    LLM_JOB_MAX_COST_USD: float = 0.05
     BOOKING_DECISION_MODE: str = "deterministic"
 
     # -----------------------------------------------------------------------
@@ -112,11 +115,30 @@ class Settings(BaseSettings):
     # (M13). Files under JOB_SCREENSHOTS_DIR/<job id>/.
     JOB_SCREENSHOTS: bool = True
     JOB_SCREENSHOTS_DIR: Path = BASE_DIR / "artifacts" / "jobs"
+    # Screenshots of finished jobs are deleted after this many days (M14);
+    # they can show personal details typed into the page. 0 keeps them.
+    JOB_SCREENSHOTS_KEEP_DAYS: int = 7
+
+    # -----------------------------------------------------------------------
+    # Job guardrails (M14)
+    # -----------------------------------------------------------------------
+    # Seconds a job may spend running, summed over all its runs (time spent
+    # waiting for an answer or an approval does not count). The job stops at
+    # the next step boundary; JOB_HARD_STOP_GRACE_SECONDS later it is stopped
+    # wherever it is.
+    JOB_MAX_RUN_SECONDS: float = 600.0
+    JOB_HARD_STOP_GRACE_SECONDS: float = 30.0
+    # No ticket is ever bought above this price, whatever the request says.
+    # The request's own max_price can only lower it.
+    MAX_TICKET_PRICE: float = 2000.0
 
     # -----------------------------------------------------------------------
     # Logging
     # -----------------------------------------------------------------------
     LOG_LEVEL: str = "INFO"
+    # JSON lines, one per record, with the job id of the job that logged it.
+    LOG_DIR: Path = BASE_DIR / "logs"
+    LOG_TO_FILE: bool = True
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

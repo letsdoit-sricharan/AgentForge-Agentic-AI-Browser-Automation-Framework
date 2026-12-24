@@ -108,3 +108,13 @@
   .chat-page { flex-direction: column; }
   .chat-side { position: static; width: 100%; flex-basis: auto; }
 }
+
+/* What happened (M14): each job's trace */
+.trace { margin-top: 1rem; font-size: 0.85rem; }
+.trace summary { cursor: pointer; font-weight: 600; }
+.trace h3 { font-size: 0.95rem; margin: 0.75rem 0 0.25rem; text-transform: capitalize; }
+.trace-usage { margin: 0 0 0.25rem; }
+.trace-lines { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.trace-lines time { font-variant-numeric: tabular-nums; margin-right: 0.35rem; }
+.trace-step_failed, .trace-limit_reached, .trace-llm_refused { color: #b42318; }
+.trace-step_skipped { color: #8a6100; }
