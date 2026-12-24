@@ -153,16 +153,18 @@ def _group(jobs: Iterable[Job], usage: dict[str, JobUsage]) -> dict[str, Any]:
     }
 
 
-def job_metrics(store: JobStore) -> dict[str, Any]:
-    """Success rate, durations and LLM use over every job, overall and per workflow."""
-    jobs = store.list_jobs()
-    usage = store.usage_by_job()
+def job_metrics(store: JobStore, owner: str | None = None) -> dict[str, Any]:
+    """Success rate, durations and LLM use over every job (only ``owner``'s
+    when given), overall and per workflow."""
+    jobs = store.list_jobs(owner=owner)
+    ids = None if owner is None else [j.id for j in jobs]
+    usage = store.usage_by_job(ids)
     groups: dict[str, list[Job]] = {}
     for job in jobs:
         groups.setdefault(f"{job.plugin}/{job.workflow}", []).append(job)
     return {
         **_group(jobs, usage),
-        "limits_reached": store.count_events(trace.LIMIT_REACHED),
-        "llm_refused": store.count_events(trace.LLM_REFUSED),
+        "limits_reached": store.count_events(trace.LIMIT_REACHED, ids),
+        "llm_refused": store.count_events(trace.LLM_REFUSED, ids),
         "by_workflow": {name: _group(group, usage) for name, group in sorted(groups.items())},
     }

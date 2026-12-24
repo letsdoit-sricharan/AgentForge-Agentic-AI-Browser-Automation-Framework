@@ -79,6 +79,8 @@ async def test_an_ordinary_failure_still_gets_recovery():  # control for the tes
 def client(job_store, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.api.endpoints import tasks
     from app.main import app
 
@@ -86,7 +88,7 @@ def client(job_store, monkeypatch):
         return None
 
     monkeypatch.setattr(tasks, "_run_task", no_browser)
-    with TestClient(app) as test_client:
+    with TestClient(app, headers=bearer()) as test_client:
         yield test_client
 
 

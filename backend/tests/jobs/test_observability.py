@@ -94,11 +94,13 @@ async def test_every_finished_job_run_cleans_up(job_store, job_screenshots, monk
 def api(monkeypatch):
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.api.endpoints import tasks
     from app.main import app
 
     monkeypatch.setattr(tasks, "execute_job_in_browser", StubExecutor())
-    with TestClient(app) as client:
+    with TestClient(app, headers=bearer()) as client:
         yield client
 
 

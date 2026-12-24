@@ -9,8 +9,11 @@ export class FakeEventSource {
   onerror: ((e: Event) => void) | null = null;
   private listeners = new Map<string, ((e: MessageEvent) => void)[]>();
 
-  constructor(url: string) {
+  withCredentials: boolean;
+
+  constructor(url: string, init?: { withCredentials?: boolean }) {
     this.url = url;
+    this.withCredentials = Boolean(init?.withCredentials);
     FakeEventSource.instances.push(this);
   }
 

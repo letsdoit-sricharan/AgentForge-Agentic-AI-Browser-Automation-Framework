@@ -42,7 +42,7 @@ export interface StreamHandlers {
 
 /** Live progress of a task (server-sent events). Returns a function that closes it. */
 export const streamTask = (id: string, handlers: StreamHandlers): (() => void) => {
-  const source = new EventSource(apiUrl(`${base}/${id}/stream`));
+  const source = new EventSource(apiUrl(`${base}/${id}/stream`), { withCredentials: true });
   const on = <T,>(kind: string, handle: (data: T) => void) =>
     source.addEventListener(kind, (e) => {
       try {

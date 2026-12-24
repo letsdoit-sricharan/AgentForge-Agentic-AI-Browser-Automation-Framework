@@ -92,5 +92,83 @@ def list_plugins():
             if d.is_dir() and (d / "__init__.py").exists():
                 typer.echo(f"- {d.name}")
 
+# ---------------------------------------------------------------------------
+# Users (M16): who may use the API. The token is printed once; only its hash
+# is stored.
+# ---------------------------------------------------------------------------
+users = typer.Typer(help="Users of the API and their access tokens.")
+app.add_typer(users, name="users")
+
+
+def _user_store():
+    from app.auth import get_user_store
+
+    return get_user_store()
+
+
+def _show_token(name: str, token: str) -> None:
+    typer.echo(f"Access token for {name} (shown once; keep it like a password):")
+    typer.echo(token)
+
+
+@users.command("add")
+def users_add(name: str):
+    """Create a user and print their access token."""
+    from app.auth import UserExists
+
+    try:
+        user, token = _user_store().create(name)
+    except UserExists:
+        typer.secho(f"A user named {name} exists already.", fg=typer.colors.RED)
+        raise typer.Exit(1) from None
+    except ValueError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from None
+    _show_token(user.name, token)
+
+
+@users.command("list")
+def users_list():
+    """List the users (never their tokens)."""
+    for user in _user_store().list_users():
+        typer.echo(f"{user.name}{'  (disabled)' if user.disabled else ''}")
+
+
+def _set_disabled(name: str, disabled: bool) -> None:
+    from app.auth import UserNotFound
+
+    try:
+        _user_store().set_disabled(name, disabled)
+    except UserNotFound:
+        typer.secho(f"No user named {name}.", fg=typer.colors.RED)
+        raise typer.Exit(1) from None
+    typer.echo(f"{name} {'disabled' if disabled else 'enabled'}.")
+
+
+@users.command("disable")
+def users_disable(name: str):
+    """Stop a user's token working (their tasks are kept)."""
+    _set_disabled(name, True)
+
+
+@users.command("enable")
+def users_enable(name: str):
+    """Let a disabled user sign in again."""
+    _set_disabled(name, False)
+
+
+@users.command("new-token")
+def users_new_token(name: str):
+    """Replace a user's token (the old one stops working at once)."""
+    from app.auth import UserNotFound
+
+    try:
+        token = _user_store().new_token(name)
+    except UserNotFound:
+        typer.secho(f"No user named {name}.", fg=typer.colors.RED)
+        raise typer.Exit(1) from None
+    _show_token(name, token)
+
+
 if __name__ == "__main__":
     app()

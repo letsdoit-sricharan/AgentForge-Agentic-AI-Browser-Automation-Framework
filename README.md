@@ -55,6 +55,14 @@ AI_project/
    - Backend API is available at `http://localhost:8000`
    - PostgreSQL Database runs on port `5432`
 
+4. Create a user. Every API request needs one, and the app asks for the token:
+   ```bash
+   docker-compose exec backend python -m app.cli users add <name>
+   ```
+   The token is printed once; only its hash is stored. Without Docker, run
+   `python -m app.cli users add <name>` in `backend/`. See
+   [docs/SECURITY.md](docs/SECURITY.md) for tokens, limits and what is never stored.
+
 ## Documentation
 
 For architectural and system design details, refer to:

@@ -23,9 +23,11 @@ TOMORROW = "2026-12-25"
 def api():
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=bearer()) as client:
         yield client
 
 

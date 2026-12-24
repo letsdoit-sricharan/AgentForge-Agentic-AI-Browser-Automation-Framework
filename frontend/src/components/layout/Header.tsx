@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ROUTES } from '@/utils/routes';
+import { useAuth } from '@/auth/context';
 
 export const Header: React.FC = () => {
   const headerStyle: React.CSSProperties = {
@@ -15,11 +16,21 @@ export const Header: React.FC = () => {
     zIndex: 10,
   };
 
+  const auth = useAuth();
+
   return (
     <header style={headerStyle}>
       <Link to={ROUTES.HOME} style={{ fontWeight: 700, fontSize: '1.25rem', color: 'var(--color-primary)' }}>
         AgentForge
       </Link>
+      {auth && (
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: 'var(--spacing-md)', alignItems: 'center' }}>
+          <span style={{ color: 'var(--color-text-secondary)' }}>{auth.user.name}</span>
+          <button type="button" onClick={() => void auth.signOut()}>
+            Sign out
+          </button>
+        </span>
+      )}
     </header>
   );
 };

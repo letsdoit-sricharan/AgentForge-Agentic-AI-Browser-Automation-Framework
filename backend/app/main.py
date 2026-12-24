@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.endpoints import tasks
+from app.api.endpoints.auth import auth_router
+from app.auth import CLIENT_HEADER, current_user, get_user_store
 from app.core.config import settings
 from app.core.logger import configure_logging, logger
 
@@ -35,6 +37,12 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     logger.info(f"Environment: {settings.ENVIRONMENT}")
     logger.info("=" * 60)
+
+    if not get_user_store().list_users():
+        logger.warning("No users yet: every API request will be refused. Add one with "
+                       "'python -m app.cli users add <name>'.")
+    if settings.is_production and settings.DEBUG:
+        logger.warning("DEBUG is on in production; set DEBUG=false.")
 
     if settings.JOBS_RESUME_ON_STARTUP:
         tasks.resume_interrupted_jobs()
@@ -59,9 +67,10 @@ app = FastAPI(
         "autonomous booking, scraping, and workflow automation agents."
     ),
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    # The API description is not published in production.
+    docs_url=None if settings.is_production else "/api/docs",
+    redoc_url=None if settings.is_production else "/api/redoc",
+    openapi_url=None if settings.is_production else "/api/openapi.json",
 )
 
 # ---------------------------------------------------------------------------
@@ -70,20 +79,33 @@ app = FastAPI(
 # development) to reach this API. In production, restrict origins to the
 # deployed frontend domain.
 # ---------------------------------------------------------------------------
+def cors_origins(origins: list[str]) -> list[str]:
+    """The origins the browser may call the API from. Never '*': the API
+    accepts a sign-in cookie, and with credentials allowed a wildcard would let
+    any site's page use it."""
+    if any(o.strip() == "*" for o in origins):
+        raise RuntimeError("CORS_ORIGINS must list the app's own origins, not '*' (the API uses a sign-in cookie).")
+    return list(origins)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=cors_origins(settings.CORS_ORIGINS),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", CLIENT_HEADER],
 )
 
 # ---------------------------------------------------------------------------
 # Routers
 # ---------------------------------------------------------------------------
-app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"])
-app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"])
-app.include_router(tasks.metrics_router, prefix="/api/metrics", tags=["Platform"])
+# Every route but sign-in needs a user (app.auth). The routes also ask for
+# the user themselves; this is the backstop for a route that forgets.
+signed_in = [Depends(current_user)]
+app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
+app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"], dependencies=signed_in)
+app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"], dependencies=signed_in)
+app.include_router(tasks.metrics_router, prefix="/api/metrics", tags=["Platform"], dependencies=signed_in)
 
 # ---------------------------------------------------------------------------
 # Root & health endpoints
@@ -122,18 +144,3 @@ async def health() -> dict:
         "runtime": "healthy",
         "plugins": "healthy"
     }
-
-
-@app.get("/api/executions", tags=["Platform"])
-async def get_executions():
-    from app.runtime.events.global_bus import get_all_executions
-    return get_all_executions()
-
-
-@app.get("/api/dashboard/stats", tags=["Platform"])
-async def get_stats():
-    from app.runtime.events.global_bus import get_dashboard_stats
-    from app.api.plugin_runtime import manifests
-    stats = get_dashboard_stats()
-    stats["plugins"] = len(manifests())
-    return stats

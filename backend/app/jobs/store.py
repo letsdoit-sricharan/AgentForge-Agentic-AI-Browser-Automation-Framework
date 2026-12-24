@@ -41,6 +41,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.redact import redact, redact_all
+from app.database.columns import add_missing_columns
 from app.database.models import Base
 from app.jobs.states import IllegalTransition, JobState, can_transition
 
@@ -66,6 +68,8 @@ class JobRow(Base):
 
     id = Column(String(64), primary_key=True)
     state = Column(String(32), nullable=False, index=True)
+    # The user who started the job (app.auth, M16); None for older jobs.
+    owner = Column(String(64), nullable=True, index=True)
     plugin = Column(String(64), nullable=False)
     workflow = Column(String(64), nullable=False)
     input = Column(JSON, nullable=False)
@@ -177,11 +181,13 @@ class Job:
     errors: list[str] = field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    owner: str | None = None
 
     @classmethod
     def _from_row(cls, row: JobRow) -> "Job":
         return cls(
             id=row.id,
+            owner=row.owner,
             state=JobState(row.state),
             plugin=row.plugin,
             workflow=row.workflow,
@@ -262,6 +268,7 @@ class JobStore:
             self._engine,
             tables=[JobRow.__table__, JobTransitionRow.__table__, JobEventRow.__table__],
         )
+        add_missing_columns(self._engine, JobRow.__table__)
 
     def dispose(self) -> None:
         self._engine.dispose()
@@ -278,8 +285,11 @@ class JobStore:
             raise JobNotFound(job_id)
         return job
 
-    def list_jobs(self, states: Iterable[JobState] | None = None) -> list[Job]:
+    def list_jobs(self, states: Iterable[JobState] | None = None, *, owner: str | None = None) -> list[Job]:
+        """Jobs oldest first; only ``owner``'s when given."""
         stmt = select(JobRow).order_by(JobRow.created_at)
+        if owner is not None:
+            stmt = stmt.where(JobRow.owner == owner)
         if states is not None:
             stmt = stmt.where(JobRow.state.in_([JobState(st).value for st in states]))
         with self._sessions() as s:
@@ -343,9 +353,12 @@ class JobStore:
                     used.llm_cost_usd += float(data.get("cost_usd") or 0)
         return found
 
-    def count_events(self, kind: str) -> int:
+    def count_events(self, kind: str, job_ids: Iterable[str] | None = None) -> int:
+        stmt = select(func.count(JobEventRow.id)).where(JobEventRow.kind == kind)
+        if job_ids is not None:
+            stmt = stmt.where(JobEventRow.job_id.in_(list(job_ids)))
         with self._sessions() as s:
-            return int(s.scalar(select(func.count(JobEventRow.id)).where(JobEventRow.kind == kind)) or 0)
+            return int(s.scalar(stmt) or 0)
 
     # ----------------------------------------------------------------- writes
     def create(
@@ -356,10 +369,12 @@ class JobStore:
         dry_run: bool,
         plugin: str,
         workflow: str,
+        owner: str | None = None,
     ) -> Job:
         with self._sessions.begin() as s:
             row = JobRow(
                 id=job_id,
+                owner=owner,
                 state=JobState.QUEUED.value,
                 plugin=plugin,
                 workflow=workflow,
@@ -437,8 +452,8 @@ class JobStore:
             at=event.at or _now(),
             kind=event.kind,
             step=(event.step or None) and str(event.step)[:64],
-            message=event.message,
-            data=json_safe(event.data or {}),
+            message=redact(event.message),
+            data=redact_all(json_safe(event.data or {})),
         )
 
     @staticmethod
@@ -456,6 +471,8 @@ class JobStore:
         for name, value in fields.items():
             if name in _JSON_COLUMNS and value is not None:
                 value = json_safe(value)
+            if name == "errors" and value is not None:
+                value = redact_all(value)
             setattr(row, name, value)
         row.updated_at = _now()
 

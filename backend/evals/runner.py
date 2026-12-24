@@ -60,6 +60,8 @@ class Harness:
     def __enter__(self) -> Harness:
         from fastapi.testclient import TestClient
 
+        from app.auth import UserStore, set_user_store
+        from app.auth import store as user_module
         from app.core.config import settings
         from app.llm import factory
         from app.llm.client import DisabledClient
@@ -79,6 +81,9 @@ class Harness:
             ARTIFACTS_DIR=work / "artifacts",
             JOB_SCREENSHOTS_DIR=work / "screenshots",
             LOG_TO_FILE=False,
+            # One scripted user sends every request; their pace is not under test.
+            RATE_LIMIT_PER_MINUTE=0,
+            RATE_LIMIT_TASKS_PER_MINUTE=0,
         ))
         # In-memory stores from the start: the app's start-up already reads
         # the job store, and nothing here may touch the real database.
@@ -88,7 +93,13 @@ class Harness:
             factory,
             build_llm_client=lambda settings=None: llm if llm.enabled else DisabledClient(),
         ))
-        self.api = stack.enter_context(TestClient(app))
+        users = UserStore("sqlite://")
+        stack.callback(users.dispose)
+        before = user_module._store
+        set_user_store(users)
+        stack.callback(set_user_store, before)
+        _, token = users.create("eval")
+        self.api = stack.enter_context(TestClient(app, headers={"Authorization": f"Bearer {token}"}))
         return self
 
     def __exit__(self, *exc: object) -> None:

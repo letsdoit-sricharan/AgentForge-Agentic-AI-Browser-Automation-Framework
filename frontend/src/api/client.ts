@@ -4,12 +4,29 @@ import axios from 'axios';
 // (vite.config.ts); in production the API is served beside the app.
 export const API_BASE_URL: string = import.meta.env.VITE_API_URL ?? '';
 
+/** Sent with every request: with the sign-in cookie, the server only accepts
+ * a change that carries it (another site's page cannot add it). */
+export const CLIENT_HEADER = 'X-AgentForge-Client';
+
+/** Fired on `window` when the server says the user is not signed in (401). */
+export const SIGNED_OUT_EVENT = 'agentforge:signed-out';
+
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30000,
+  // The sign-in cookie also goes to an API on another origin (VITE_API_URL).
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
+    [CLIENT_HEADER]: 'web',
   },
+});
+
+apiClient.interceptors.response.use(undefined, (err: unknown) => {
+  if (axios.isAxiosError(err) && err.response?.status === 401 && !err.config?.url?.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+  }
+  return Promise.reject(err);
 });
 
 /** An absolute URL for an API path (for EventSource and <img>). */

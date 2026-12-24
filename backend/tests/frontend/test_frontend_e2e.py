@@ -23,6 +23,7 @@ import pytest
 from playwright.async_api import expect
 
 from app.core.config import settings
+from app.auth import get_user_store
 from tests.fixture_site import data
 
 DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
@@ -103,6 +104,11 @@ async def _explore_to_options(page, base: str, on_fixture_site) -> None:
 
     movie = data.MOVIES[0].title
     await page.goto(base + "/")
+    # Sign in (M16): the form, then the cookie carries the stream and screenshots.
+    _, token = get_user_store().create("e2e")
+    await page.get_by_label("Access token").fill(token)
+    await page.get_by_role("button", name="Sign in").click()
+    await page.get_by_role("button", name="Sign out").wait_for()
     await page.get_by_label("Your request").fill(f"I want to watch {movie} in Chennai")
     await page.get_by_role("button", name="Send").click()
 

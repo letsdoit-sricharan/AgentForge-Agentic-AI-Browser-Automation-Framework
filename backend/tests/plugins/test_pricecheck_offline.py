@@ -31,9 +31,11 @@ def on_shop(shop, monkeypatch):
 def api():
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=bearer()) as client:
         yield client
 
 
@@ -115,7 +117,7 @@ def test_plugins_endpoint_lists_manifests_and_no_mock_plugins(api):
     assert plugins["pricecheck"]["workflows"][0]["read_only"] is True
     assert plugins["bookmyshow"]["default_workflow"] == "explore_workflow"
     assert "properties" in plugins["bookmyshow"]["input_schema"]
-    assert api.get("/api/dashboard/stats").json()["plugins"] == 2
+    assert len(api.get("/api/plugins").json()) == 2
 
 
 def test_route_endpoint(api):

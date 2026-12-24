@@ -23,6 +23,7 @@ from sqlalchemy import JSON, Column, DateTime, Integer, String, Text, create_eng
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.database.columns import add_missing_columns
 from app.database.models import Base
 from app.jobs.store import json_safe
 
@@ -36,6 +37,9 @@ class TaskRow(Base):
 
     id = Column(String(64), primary_key=True)
     version = Column(Integer, nullable=False, default=1)
+    # The user who started the conversation (app.auth, M16). Set once; a
+    # task with no owner (made before M16) is shown to nobody.
+    owner = Column(String(64), nullable=True, index=True)
     plugin = Column(String(64), nullable=True)
     draft = Column(JSON, nullable=True)
     question = Column(JSON, nullable=True)
@@ -74,10 +78,12 @@ class Task:
     reply: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    owner: str | None = None
 
     @classmethod
     def _from_row(cls, row: TaskRow) -> "Task":
         return cls(
+            owner=row.owner,
             id=row.id, version=row.version, plugin=row.plugin, draft=row.draft, question=row.question,
             messages=list(row.messages or []), today=row.today, explore_job_id=row.explore_job_id,
             commit_job_id=row.commit_job_id, chosen=row.chosen, outcome=row.outcome, reply=row.reply,
@@ -93,8 +99,8 @@ class StaleTask(Exception):
     """The task changed since it was read; the write was not applied."""
 
 
-def _checked(fields: dict[str, Any]) -> dict[str, Any]:
-    unknown = set(fields) - _MUTABLE
+def _checked(fields: dict[str, Any], allowed: frozenset[str] = _MUTABLE) -> dict[str, Any]:
+    unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"Not a mutable task field: {sorted(unknown)}")
     return {k: (json_safe(v) if k in _JSON and v is not None else v) for k, v in fields.items()}
@@ -110,6 +116,7 @@ class TaskStore:
         self._engine = create_engine(url, **kwargs)
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False)
         Base.metadata.create_all(self._engine, tables=[TaskRow.__table__])
+        add_missing_columns(self._engine, TaskRow.__table__)
 
     def dispose(self) -> None:
         self._engine.dispose()
@@ -126,7 +133,7 @@ class TaskStore:
         return task
 
     def create(self, task_id: str, **fields: Any) -> Task:
-        values = _checked(fields)
+        values = _checked(fields, _MUTABLE | {"owner"})
         values.setdefault("messages", [])
         with self._sessions.begin() as s:
             row = TaskRow(id=task_id, version=1, **values)

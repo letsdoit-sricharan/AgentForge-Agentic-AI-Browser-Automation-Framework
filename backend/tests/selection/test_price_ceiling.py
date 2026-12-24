@@ -81,13 +81,15 @@ def test_a_seat_map_without_prices_per_seat_is_left_to_the_live_check():
 def test_through_the_api_a_seat_above_the_limit_is_422(monkeypatch):
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.api.endpoints import tasks
     from app.main import app
     from tests.conversation.doubles import StubExecutor
 
     monkeypatch.setattr(settings, "MAX_TICKET_PRICE", 300.0)
     monkeypatch.setattr(tasks, "execute_job_in_browser", StubExecutor(options=EXPLORED))
-    with TestClient(app) as api:
+    with TestClient(app, headers=bearer()) as api:
         task = api.post("/api/tasks", json={"plugin": "bookmyshow", "input": EXPLORE}).json()
         tid = task["request_id"]
         assert api.get(f"/api/tasks/{tid}").json()["stage"] == "CHOOSING"

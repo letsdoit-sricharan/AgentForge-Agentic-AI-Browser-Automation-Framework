@@ -20,6 +20,11 @@ driven by plugin manifests; no plugin is named in this file.
                                        steps, LLM calls, limits, usage (M14)
     GET  /api/metrics                  success rate, durations, LLM use (M14)
 
+Every route needs a signed-in user (app.auth, M16). A task and its jobs
+belong to the user who started it: anyone else gets 404. Requests that may
+start a job or call the LLM have a tighter rate limit, and a request with
+payment details in it is refused before anything is stored.
+
 The stages and how they follow the job machine are in app/conversation.
 """
 
@@ -28,14 +33,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
+from uuid import uuid4
 from datetime import date
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from app.auth import User, current_user, limit_task_starts
 from app.api.plugin_runtime import execute_job_in_browser, manifest_for, manifests
 from app.conversation import (
     Conversations,
@@ -44,6 +52,8 @@ from app.conversation import (
     TaskRejected,
     get_task_store,
 )
+from app.core.config import settings
+from app.core.payment_data import REFUSAL, find_payment_data
 from app.jobs.observability import job_metrics, job_trace
 from app.jobs.runner import JobRunner, recover_interrupted_jobs
 from app.jobs.screenshots import list_screenshots, prune_screenshots, screenshot_file
@@ -59,7 +69,7 @@ metrics_router = APIRouter()
 
 
 @plugins_router.get("", summary="Installed plugins and their manifests")
-async def list_plugins() -> list[dict[str, Any]]:
+async def list_plugins(user: User = Depends(current_user)) -> list[dict[str, Any]]:  # noqa: ARG001
     return [
         {"id": m.name, "enabled": True, **m.to_dict()}
         for m in manifests()
@@ -82,7 +92,8 @@ class RouteOutput(BaseModel):
 
 
 @tasks_router.post("/route", response_model=RouteOutput, summary="Pick the plugin for a request")
-async def route_task(payload: RouteInput) -> RouteOutput:
+async def route_task(payload: RouteInput, user: User = Depends(limit_task_starts)) -> RouteOutput:
+    _no_payment_data(payload.message)
     decision = await PluginRouter(manifests()).route(payload.message)
     manifest = manifest_for(decision.plugin) if decision.plugin else None
     return RouteOutput(
@@ -131,8 +142,14 @@ class ChooseInput(BaseModel):
     )
 
 
-def _service() -> Conversations:
-    return Conversations(get_task_store(), get_job_store(), manifests)
+def _service(user: User) -> Conversations:
+    return Conversations(get_task_store(), get_job_store(), manifests, owner=user.id)
+
+
+def _no_payment_data(*values: Any) -> None:
+    """Refuse the request, before anything stores it, if it carries payment details."""
+    if find_payment_data(*values):
+        raise HTTPException(422, detail=REFUSAL)
 
 
 async def _run_task(request_id: str) -> None:
@@ -189,8 +206,11 @@ _ERRORS = (TaskNotFound, TaskRejected, TaskConflict)
 
 
 @tasks_router.post("", status_code=status.HTTP_202_ACCEPTED, summary="Start a task from a message or an input")
-async def submit_task(payload: TaskInput, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    service = _service()
+async def submit_task(
+    payload: TaskInput, background_tasks: BackgroundTasks, user: User = Depends(limit_task_starts)
+) -> dict[str, Any]:
+    _no_payment_data(payload.message, payload.input)
+    service = _service(user)
     task_input = None if payload.message is not None else (payload.input or {})
     try:
         task, job_ids = await service.start(
@@ -210,14 +230,18 @@ def _task_or_404(service: Conversations, request_id: str):
 
 
 @tasks_router.get("/{request_id}", summary="Where a task stands")
-async def get_task(request_id: str) -> dict[str, Any]:
-    service = _service()
+async def get_task(request_id: str, user: User = Depends(current_user)) -> dict[str, Any]:
+    service = _service(user)
     return service.view(_task_or_404(service, request_id))
 
 
 @tasks_router.post("/{request_id}/answer", summary="Answer the task's open question")
-async def answer_task(request_id: str, payload: AnswerInput, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    service = _service()
+async def answer_task(
+    request_id: str, payload: AnswerInput, background_tasks: BackgroundTasks,
+    user: User = Depends(limit_task_starts),
+) -> dict[str, Any]:
+    _no_payment_data(payload.answer)
+    service = _service(user)
     _task_or_404(service, request_id)
     try:
         task, job_ids = await service.answer(request_id, payload.answer)
@@ -228,8 +252,12 @@ async def answer_task(request_id: str, payload: AnswerInput, background_tasks: B
 
 
 @tasks_router.post("/{request_id}/choose", summary="Choose one of the task's options")
-async def choose_option(request_id: str, payload: ChooseInput, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    service = _service()
+async def choose_option(
+    request_id: str, payload: ChooseInput, background_tasks: BackgroundTasks,
+    user: User = Depends(limit_task_starts),
+) -> dict[str, Any]:
+    _no_payment_data(payload.option_id, payload.choice)
+    service = _service(user)
     _task_or_404(service, request_id)
     try:
         task, job_ids = service.choose(request_id, payload.option_id, payload.choice, payload.dry_run)
@@ -240,8 +268,10 @@ async def choose_option(request_id: str, payload: ChooseInput, background_tasks:
 
 
 @tasks_router.post("/{request_id}/approve", summary="Approve the commit's irreversible steps")
-async def approve_task(request_id: str, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    service = _service()
+async def approve_task(
+    request_id: str, background_tasks: BackgroundTasks, user: User = Depends(limit_task_starts)
+) -> dict[str, Any]:
+    service = _service(user)
     _task_or_404(service, request_id)
     try:
         task, job_ids = service.approve(request_id)
@@ -252,8 +282,8 @@ async def approve_task(request_id: str, background_tasks: BackgroundTasks) -> di
 
 
 @tasks_router.post("/{request_id}/cancel", summary="Cancel the task")
-async def cancel_task(request_id: str) -> dict[str, Any]:
-    service = _service()
+async def cancel_task(request_id: str, user: User = Depends(current_user)) -> dict[str, Any]:
+    service = _service(user)
     _task_or_404(service, request_id)
     try:
         task = service.cancel(request_id)
@@ -293,8 +323,8 @@ def _job_ids(task: Any) -> list[str]:
 
 
 @tasks_router.get("/{request_id}/screenshots", summary="Screenshots of the task's jobs, oldest first")
-async def task_screenshots(request_id: str) -> list[dict[str, Any]]:
-    task = _task_or_404(_service(), request_id)
+async def task_screenshots(request_id: str, user: User = Depends(current_user)) -> list[dict[str, Any]]:
+    task = _task_or_404(_service(user), request_id)
     return [_shot(request_id, j, s) for j in _job_ids(task) for s in list_screenshots(j)]
 
 
@@ -303,8 +333,10 @@ async def task_screenshots(request_id: str) -> list[dict[str, Any]]:
     summary="One screenshot (JPEG)",
     response_class=FileResponse,
 )
-async def task_screenshot(request_id: str, job_id: str, index: int) -> FileResponse:
-    task = _task_or_404(_service(), request_id)
+async def task_screenshot(
+    request_id: str, job_id: str, index: int, user: User = Depends(current_user)
+) -> FileResponse:
+    task = _task_or_404(_service(user), request_id)
     path = screenshot_file(job_id, index) if job_id in _job_ids(task) else None
     if path is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such screenshot.")
@@ -312,8 +344,8 @@ async def task_screenshot(request_id: str, job_id: str, index: int) -> FileRespo
 
 
 @tasks_router.get("/{request_id}/trace", summary="Each job's readable trace and usage")
-async def task_trace(request_id: str) -> dict[str, Any]:
-    task = _task_or_404(_service(), request_id)
+async def task_trace(request_id: str, user: User = Depends(current_user)) -> dict[str, Any]:
+    task = _task_or_404(_service(user), request_id)
     store = get_job_store()
     jobs = []
     for job_id in _job_ids(task):
@@ -327,8 +359,37 @@ async def task_trace(request_id: str) -> dict[str, Any]:
 
 
 @metrics_router.get("", summary="Success rate, durations and LLM use over all jobs")
-async def metrics() -> dict[str, Any]:
-    return job_metrics(get_job_store())
+async def metrics(user: User = Depends(current_user)) -> dict[str, Any]:
+    """The signed-in user's own jobs only."""
+    return job_metrics(get_job_store(), owner=user.id)
+
+
+# Open progress streams per user (M16): each holds a polling loop for up to
+# STREAM_MAX_SECONDS. A claim also expires on its own, in case a stream is
+# dropped before it starts and never releases it.
+_streams: dict[str, dict[str, float]] = {}
+_streams_lock = threading.Lock()
+
+
+def _claim_stream(user_id: str, now: float | None = None) -> str:
+    now = time.monotonic() if now is None else now
+    with _streams_lock:
+        open_ = {k: v for k, v in _streams.get(user_id, {}).items() if v > now}
+        if len(open_) >= settings.STREAMS_PER_USER > 0:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"At most {settings.STREAMS_PER_USER} progress streams at once; close one first.",
+                headers={"Retry-After": "5"},
+            )
+        claim = uuid4().hex
+        open_[claim] = now + STREAM_MAX_SECONDS + 60
+        _streams[user_id] = open_
+        return claim
+
+
+def _release_stream(user_id: str, claim: str) -> None:
+    with _streams_lock:
+        _streams.get(user_id, {}).pop(claim, None)
 
 
 def _sse(kind: str, data: dict[str, Any]) -> str:
@@ -336,15 +397,23 @@ def _sse(kind: str, data: dict[str, Any]) -> str:
 
 
 @tasks_router.get("/{request_id}/stream", summary="Server-sent events: the task and its steps")
-async def stream_task(request_id: str) -> StreamingResponse:
+async def stream_task(request_id: str, user: User = Depends(current_user)) -> StreamingResponse:
     """``task`` events carry the whole task view each time it changes;
     ``step`` events carry each step event of its jobs and ``screenshot``
     events each new screenshot. The stream ends once the task is final or
     waits for the user."""
-    _task_or_404(_service(), request_id)
+    _task_or_404(_service(user), request_id)
+    claim = _claim_stream(user.id)
 
     async def events():
-        service = _service()
+        try:
+            async for chunk in _events():
+                yield chunk
+        finally:
+            _release_stream(user.id, claim)
+
+    async def _events():
+        service = _service(user)
         seen: dict[str, int] = {}
         shown: set[tuple[str, int]] = set()
         last = None

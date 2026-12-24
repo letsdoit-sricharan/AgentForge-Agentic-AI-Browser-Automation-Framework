@@ -22,10 +22,13 @@ import contextvars
 import json
 import logging
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Optional
 
 from loguru import logger
+
+from app.core.redact import redact, remember_secrets
 
 job_id_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("job_id", default=None)
 step_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("step", default=None)
@@ -37,7 +40,8 @@ _CONSOLE_FORMAT = "{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {extra[job_tag]}{e
 # Formats are functions so loguru adds nothing of its own (with a string it
 # appends the traceback, which would break the JSON lines).
 def _console_format(record: dict[str, Any]) -> str:
-    return _CONSOLE_FORMAT + ("{exception}" if record["exception"] else "")
+    # The traceback, redacted in _patch (loguru's own {exception} is not).
+    return _CONSOLE_FORMAT + ("{extra[traceback]}" if record["exception"] else "")
 
 
 def _json_format(record: dict[str, Any]) -> str:
@@ -45,6 +49,7 @@ def _json_format(record: dict[str, Any]) -> str:
 
 
 def _patch(record: dict[str, Any]) -> None:
+    record["message"] = redact(record["message"])
     extra = record["extra"]
     extra.setdefault("logger", record["name"])
     job_id = extra.setdefault("job_id", job_id_var.get())
@@ -59,8 +64,10 @@ def _patch(record: dict[str, Any]) -> None:
         "step": step,
     }
     exc = record["exception"]
+    extra["traceback"] = ""
     if exc is not None and exc.type is not None:
-        entry["exception"] = f"{exc.type.__name__}: {exc.value}"
+        entry["exception"] = redact(f"{exc.type.__name__}: {exc.value}")
+        extra["traceback"] = redact("".join(traceback.format_exception(exc.type, exc.value, exc.traceback)))
     extra["json"] = json.dumps(entry, ensure_ascii=False, default=str)
 
 
@@ -88,6 +95,7 @@ def configure_logging(settings: Any = None) -> Optional[Path]:
     if settings is None:
         from app.core.config import settings
     level = str(settings.LOG_LEVEL).upper()
+    remember_secrets(settings)
     logger.remove()
     logger.configure(patcher=_patch)
     # diagnose=False: tracebacks never show variable values (they can hold secrets).

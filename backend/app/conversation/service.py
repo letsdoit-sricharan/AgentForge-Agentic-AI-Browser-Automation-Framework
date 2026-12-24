@@ -170,17 +170,29 @@ class Conversations:
         tasks: TaskStore,
         jobs: JobStore,
         manifests: Callable[[], Sequence[PluginManifest]],
+        owner: Optional[str] = None,
     ) -> None:
+        """``owner``: the signed-in user's id. Tasks and jobs this service
+        starts belong to them, and a task of anyone else's is not found. The
+        API always passes it; None (no owner check) is for tests and tools."""
         self._tasks = tasks
         self._jobs = jobs
         self._manifests = manifests
+        self._owner = owner
 
     # ------------------------------------------------------------- reading
     def _manifest(self, name: Optional[str]) -> Optional[PluginManifest]:
         return next((m for m in self._manifests() if m.name == name), None) if name else None
 
     def require(self, task_id: str) -> Task:
-        return self._tasks.require(task_id)
+        """The task, if it exists and belongs to this service's user."""
+        task = self._tasks.get(task_id)
+        if task is None or (self._owner is not None and task.owner != self._owner):
+            raise TaskNotFound(task_id)
+        return task
+
+    def _new_task(self, task_id: str, **fields: Any) -> Task:
+        return self._tasks.create(task_id, owner=self._owner, **fields)
 
     def stage(self, task: Task) -> Stage:
         job_id = current_job_id(task)
@@ -256,7 +268,7 @@ class Conversations:
             manifest = self._require_plugin(plugin)
             validated = self._validated(manifest, input)
             job_id = str(uuid4())
-            task = self._tasks.create(task_id, plugin=manifest.name, today=day, explore_job_id=job_id)
+            task = self._new_task(task_id, plugin=manifest.name, today=day, explore_job_id=job_id)
             self._create_job(job_id, manifest, manifest.default_workflow, validated, dry_run=True)
             return task, [job_id]
 
@@ -271,7 +283,7 @@ class Conversations:
             reason = decision.reason
             if decision.outcome == "unsupported":
                 reply = decision.reply or "I can't do that yet."
-                task = self._tasks.create(
+                task = self._new_task(
                     task_id, today=day, outcome="unsupported", reply=reply,
                     messages=[*messages, {"role": "assistant", "text": reply}],
                 )
@@ -282,19 +294,19 @@ class Conversations:
                     "text": decision.reply or "Which do you want?",
                     "choices": [{"label": name, "value": name} for name in decision.candidates],
                 }
-                task = self._tasks.create(
+                task = self._new_task(
                     task_id, today=day, question=question,
                     messages=[*messages, {"role": "assistant", "text": question["text"]}],
                 )
                 return task, []
             manifest = self._require_plugin(decision.plugin)
         logger.info("Conversation %s goes to %s (%s)", task_id, manifest.name, reason)
-        task = self._tasks.create(task_id, plugin=manifest.name, today=day, messages=messages)
+        task = self._new_task(task_id, plugin=manifest.name, today=day, messages=messages)
         return await self._understand(task, manifest, message, draft=None, expecting=None)
 
     # ----------------------------------------------------------- answering
     async def answer(self, task_id: str, text: str) -> tuple[Task, list[str]]:
-        task = self._tasks.require(task_id)
+        task = self.require(task_id)
         stage = self.stage(task)
         if stage is Stage.AWAITING_INPUT:
             job_id = current_job_id(task)
@@ -371,7 +383,7 @@ class Conversations:
 
     # ------------------------------------------------------------ choosing
     def choose(self, task_id: str, option_id: str, choice: list[str], dry_run: bool) -> tuple[Task, list[str]]:
-        task = self._tasks.require(task_id)
+        task = self.require(task_id)
         stage = self.stage(task)
         if stage is not Stage.CHOOSING:
             raise TaskConflict(f"The task is {stage.value}; there is nothing to choose.")
@@ -396,7 +408,7 @@ class Conversations:
 
     # ---------------------------------------------------- approve, cancel
     def approve(self, task_id: str) -> tuple[Task, list[str]]:
-        task = self._tasks.require(task_id)
+        task = self.require(task_id)
         stage = self.stage(task)
         if task.commit_job_id is None or stage not in (Stage.COMMITTING, Stage.AWAITING_APPROVAL):
             raise TaskConflict(f"The task is {stage.value}; there is nothing to approve.")
@@ -408,7 +420,7 @@ class Conversations:
 
     def cancel(self, task_id: str) -> Task:
         """Cancel now; a running job stops at its next step boundary."""
-        task = self._tasks.require(task_id)
+        task = self.require(task_id)
         stage = self.stage(task)
         if stage.is_final:
             raise TaskConflict(f"The task is already {stage.value}.")
@@ -446,7 +458,9 @@ class Conversations:
             if item is None or not item.read_only:  # the loader checks this too
                 raise TaskConflict("The plugin's default workflow is not read-only.")
             dry_run = True
-        self._jobs.create(job_id, input=data, dry_run=dry_run, plugin=manifest.name, workflow=workflow)
+        self._jobs.create(
+            job_id, input=data, dry_run=dry_run, plugin=manifest.name, workflow=workflow, owner=self._owner
+        )
 
     def _save(self, task: Task, **fields: Any) -> Task:
         try:

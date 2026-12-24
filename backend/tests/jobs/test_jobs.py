@@ -499,6 +499,8 @@ async def test_cancel_requested_before_a_restart_is_honoured(job_store):
 def test_server_startup_resumes_interrupted_jobs(monkeypatch, job_store):
     from fastapi.testclient import TestClient
 
+    from tests.auth import bearer
+
     from app.api.endpoints import tasks
     from app.main import app
 
@@ -512,7 +514,7 @@ def test_server_startup_resumes_interrupted_jobs(monkeypatch, job_store):
     job_store.transition(JOB, JobState.RUNNING)
     job_store.update(JOB, next_step=4)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=bearer()) as client:
         client.get("/health")  # let the startup tasks run
     assert started == [JOB]
     job = job_store.get(JOB)

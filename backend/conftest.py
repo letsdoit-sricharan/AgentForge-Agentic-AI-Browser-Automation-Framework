@@ -146,6 +146,25 @@ def log_files(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def user_store(monkeypatch):
+    """Every test gets its own empty user store (M16), never agentforge.db,
+    and no rate limits (tests/security turns them on where it tests them)."""
+    from app.auth import UserStore, limiter, set_user_store
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 0)
+    monkeypatch.setattr(settings, "RATE_LIMIT_TASKS_PER_MINUTE", 0)
+    monkeypatch.setattr(settings, "RATE_LIMIT_SIGNIN_PER_MINUTE", 0)
+    limiter.reset()
+    store = UserStore("sqlite://")
+    set_user_store(store)
+    yield store
+    set_user_store(None)
+    store.dispose()
+    limiter.reset()
+
+
+@pytest.fixture(autouse=True)
 def task_store():
     """Every test gets its own empty conversation store (M12), never agentforge.db."""
     from app.conversation.store import TaskStore, set_task_store

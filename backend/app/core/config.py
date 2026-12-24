@@ -46,11 +46,23 @@ class Settings(BaseSettings):
     JOBS_RESUME_ON_STARTUP: bool = True
 
     # -----------------------------------------------------------------------
-    # Auth
+    # Sign-in and rate limits (M16, app/auth). Every /api route needs a
+    # user's access token (``python -m app.cli users add <name>``). Only the
+    # token's hash is stored, so there is no signing secret to configure.
     # -----------------------------------------------------------------------
-    JWT_SECRET_KEY: str = "changeme-in-production"
-    JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    # Requests per minute: any API call, per user; requests that may start a
+    # job or call the LLM, per user; sign-in attempts, per client address.
+    RATE_LIMIT_PER_MINUTE: int = 120
+    RATE_LIMIT_TASKS_PER_MINUTE: int = 10
+    RATE_LIMIT_SIGNIN_PER_MINUTE: int = 10
+    # Days a sign-in cookie lasts in the browser.
+    SESSION_COOKIE_DAYS: int = 7
+    # Progress streams one user may have open at once (0: no limit).
+    STREAMS_PER_USER: int = 5
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
 
     # -----------------------------------------------------------------------
     # LLM / AI (app/llm). Optional: with no key the app uses its rules only.
