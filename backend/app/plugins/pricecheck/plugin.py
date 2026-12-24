@@ -13,6 +13,7 @@ from app.plugins.interfaces.manifest import PluginManifest, WorkflowManifest
 from app.plugins.interfaces.plugin import Plugin
 from app.plugins.interfaces.plugin_context import PluginContext
 from app.plugins.interfaces.plugin_metadata import PluginMetadata
+from app.plugins.pricecheck.conversation import CONVERSATION
 from app.plugins.pricecheck.models import PriceQuery
 from app.plugins.pricecheck.workflow import LookupWorkflow
 
@@ -47,6 +48,7 @@ MANIFEST = PluginManifest(
         "Find the cheapest USB-C cable under 500 rupees",
         "Is the Nimbus backpack in stock?",
     ),
+    conversation=CONVERSATION,
 )
 
 

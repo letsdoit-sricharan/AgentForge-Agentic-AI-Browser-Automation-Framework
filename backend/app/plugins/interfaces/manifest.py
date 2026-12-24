@@ -12,13 +12,19 @@ manifest cannot hide a consequential step.
 
 Adding a plugin means adding a package under ``app/plugins/`` whose plugin
 class returns a manifest. Nothing in the core changes.
+
+A plugin that can hold a conversation (M12) also gives a
+:class:`ConversationSpec`: how to read a message into its input (asking one
+question at a time), where the options of a finished default-workflow job
+are, and how one chosen option becomes the input of its commit workflow.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import date
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
@@ -35,6 +41,58 @@ class WorkflowManifest:
 
 
 @dataclass(frozen=True)
+class Understood:
+    """What a plugin read from one message of a conversation.
+
+    ``complete`` with ``input`` (valid for the plugin's ``input_model``), or
+    not complete with exactly one ``question``: ``{"slot", "text",
+    "choices": [{"label", "value"}]}``. ``draft`` is the plugin's own record
+    of what is known so far; the core stores it and hands it back unread.
+    """
+
+    complete: bool
+    draft: dict[str, Any]
+    question: Optional[dict[str, Any]] = None
+    input: Optional[dict[str, Any]] = None
+    source: str = "rules"
+
+
+class ChoiceRejected(ValueError):
+    """The chosen option cannot start the commit workflow (the message says why)."""
+
+
+class InputRejected(ValueError):
+    """What the user said cannot make a valid input (the message says why)."""
+
+
+#: (message, draft or None, the slot the last question asked for, today) -> Understood
+Understand = Callable[[str, Optional[dict[str, Any]], Optional[str], date], Awaitable[Understood]]
+#: (explore input, options, option_id, seats, dry_run) -> the commit job's input
+BuildCommitInput = Callable[[dict[str, Any], list[dict[str, Any]], str, list[str], bool], dict[str, Any]]
+
+
+def _no_options(result: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    return []
+
+
+@dataclass(frozen=True)
+class ConversationSpec:
+    """How the conversation API drives a plugin (M12).
+
+    ``understand`` turns messages into the default workflow's input.
+    ``options`` lists what the finished default-workflow job found for the
+    user to choose from. ``commit_workflow`` and ``build_commit_input`` go
+    together: a plugin without them ends the conversation with the default
+    workflow's result.
+    """
+
+    understand: Understand
+    options: Callable[[Optional[dict[str, Any]]], list[dict[str, Any]]] = _no_options
+    commit_workflow: Optional[str] = None
+    build_commit_input: Optional[BuildCommitInput] = None
+
+
+@dataclass(frozen=True)
 class PluginManifest:
     name: str
     description: str
@@ -45,6 +103,7 @@ class PluginManifest:
     build_input: Callable[[dict[str, Any]], dict[str, Any]]
     keywords: tuple[str, ...] = ()
     examples: tuple[str, ...] = field(default_factory=tuple)
+    conversation: Optional[ConversationSpec] = None
 
     def workflow(self, name: str) -> WorkflowManifest | None:
         return next((w for w in self.workflows if w.name == name), None)
@@ -71,6 +130,8 @@ class PluginManifest:
             "input_schema": self.input_schema(),
             "keywords": list(self.keywords),
             "examples": list(self.examples),
+            "conversational": self.conversation is not None,
+            "commit_workflow": self.conversation.commit_workflow if self.conversation else None,
         }
 
 
@@ -112,4 +173,16 @@ def manifest_problems(plugin: Any) -> list[str]:
         problems.append(f"default workflow '{manifest.default_workflow}' is not in the manifest")
     elif not default.read_only:
         problems.append(f"default workflow '{default.name}' is not read-only")
+    conversation = manifest.conversation
+    if conversation is not None:
+        if not callable(conversation.understand):
+            problems.append("conversation.understand is not callable")
+        commit = conversation.commit_workflow
+        if (commit is None) != (conversation.build_commit_input is None):
+            problems.append("conversation needs both commit_workflow and build_commit_input, or neither")
+        if commit is not None:
+            if manifest.workflow(commit) is None:
+                problems.append(f"conversation commit workflow '{commit}' is not in the manifest")
+            elif commit == manifest.default_workflow:
+                problems.append("conversation commit workflow must differ from the default workflow")
     return problems

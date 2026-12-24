@@ -123,3 +123,15 @@ def fix_store():
     yield store
     set_fix_store(None)
     store.dispose()
+
+
+@pytest.fixture(autouse=True)
+def task_store():
+    """Every test gets its own empty conversation store (M12), never agentforge.db."""
+    from app.conversation.store import TaskStore, set_task_store
+
+    store = TaskStore("sqlite://")
+    set_task_store(store)
+    yield store
+    set_task_store(None)
+    store.dispose()

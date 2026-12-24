@@ -58,7 +58,8 @@ from app.jobs.runner import (
 )
 from app.jobs.store import Job, get_job_store
 from app.jobs.states import JobState
-from app.plugins.bookmyshow.explore.options import ChoiceError, validate_choice
+from app.plugins.bookmyshow.conversation import build_commit_input, options as explored_options
+from app.plugins.interfaces.manifest import ChoiceRejected
 from app.plugins.bookmyshow.models.booking_request import BookingRequest  # noqa: F401
 from app.plugins.bookmyshow.models.request_fields import (
     ExploreInput,
@@ -384,7 +385,7 @@ def _finished_explore(request_id: str) -> Job:
 
 
 def _options(job: Job) -> list[dict[str, Any]]:
-    return list(((job.result or {}).get("data") or {}).get("options") or [])
+    return explored_options(job.result)
 
 
 @router.get(
@@ -421,22 +422,17 @@ async def commit_option(
     request_id: str, choice: CommitInput, background_tasks: BackgroundTasks
 ) -> BookingSubmittedResponse:
     explore = _finished_explore(request_id)
-    request = ExploreInput.model_validate(explore.input)
     try:
-        option = validate_choice(_options(explore), choice.option_id, choice.seats, request.ticket_count)
-    except ChoiceError as exc:
+        commit_input = build_commit_input(
+            explore.input, _options(explore), choice.option_id, list(choice.seats), choice.dry_run
+        )
+    except ChoiceRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     commit_id = str(uuid4())
     get_job_store().create(
         commit_id,
-        input={
-            **request.model_dump(mode="json", exclude={"max_seat_maps"}),
-            "dry_run": choice.dry_run,
-            "explore_job_id": request_id,
-            "chosen_option": option,
-            "chosen_seats": list(choice.seats),
-        },
+        input={**commit_input, "explore_job_id": request_id},
         dry_run=choice.dry_run,
         plugin="bookmyshow",
         workflow="commit_workflow",

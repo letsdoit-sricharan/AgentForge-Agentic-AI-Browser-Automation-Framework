@@ -1,0 +1,455 @@
+"""The conversation: one request from words to a finished job (M12).
+
+    message ─► route ─► CLARIFYING ◄─► answer
+                 │           │ (input complete)
+                 │           ▼
+                 │       EXPLORING  (the plugin's read-only default workflow)
+                 │           │
+                 │           ├─► AWAITING_INPUT ─► answer ─► EXPLORING
+                 │           ▼
+                 │       CHOOSING ─► choose ─► COMMITTING (the commit workflow)
+                 │           │                    │
+                 │           │                    ├─► AWAITING_INPUT ─► answer
+                 │           │                    ├─► AWAITING_APPROVAL ─► approve
+                 │           ▼                    ▼
+                 └─► UNSUPPORTED     DONE | FAILED | CANCELLED
+
+A plugin with no commit workflow (or an explore that found nothing to
+choose) goes from EXPLORING straight to DONE. ``cancel`` works at every
+stage that is not final.
+
+The stage is never stored. ``stage_of`` works it out from the conversation
+row and its current job, so every job state is visible here as it is in the
+job machine. Nothing in this module names a plugin: what to ask, what the
+options are and how a choice becomes a commit come from the plugin's
+manifest (``ConversationSpec``).
+
+Every operation returns the task and the ids of the jobs the caller must
+start; the API starts them in the background.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import date
+from enum import Enum
+from typing import Any, Optional
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from app.jobs.runner import JobConflict, answer_job, approve_job, cancel_job
+from app.jobs.states import JobState
+from app.jobs.store import Job, JobStore
+from app.plugins.interfaces.manifest import ChoiceRejected, InputRejected, PluginManifest
+from app.routing import PluginRouter
+from app.understanding.clarify import pick_choice
+from app.understanding.slots import Choice
+
+from app.conversation.store import StaleTask, Task, TaskNotFound, TaskStore
+
+logger = logging.getLogger(__name__)
+
+
+class Stage(str, Enum):
+    CLARIFYING = "CLARIFYING"
+    EXPLORING = "EXPLORING"
+    AWAITING_INPUT = "AWAITING_INPUT"
+    CHOOSING = "CHOOSING"
+    COMMITTING = "COMMITTING"
+    AWAITING_APPROVAL = "AWAITING_APPROVAL"
+    DONE = "DONE"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+    UNSUPPORTED = "UNSUPPORTED"
+
+    @property
+    def is_final(self) -> bool:
+        return self in FINAL_STAGES
+
+    @property
+    def is_working(self) -> bool:
+        return self in (Stage.EXPLORING, Stage.COMMITTING)
+
+
+FINAL_STAGES = frozenset({Stage.DONE, Stage.FAILED, Stage.CANCELLED, Stage.UNSUPPORTED})
+
+PLUGIN_SLOT = "plugin"
+
+
+class TaskConflict(Exception):
+    """The request does not fit the conversation's stage (HTTP 409)."""
+
+
+class TaskRejected(Exception):
+    """The request fits the stage but its content cannot be used (HTTP 422)."""
+
+
+# ---------------------------------------------------------------------------
+# Where a conversation stands
+# ---------------------------------------------------------------------------
+def current_job_id(task: Task) -> Optional[str]:
+    return task.commit_job_id or task.explore_job_id
+
+
+def stage_of(task: Task, job: Optional[Job], manifest: Optional[PluginManifest]) -> Stage:
+    if task.outcome == "unsupported":
+        return Stage.UNSUPPORTED
+    if task.outcome == "cancelled":
+        return Stage.CANCELLED
+    if current_job_id(task) is None:
+        return Stage.CLARIFYING
+    if job is None:
+        return Stage.FAILED
+    committing = task.commit_job_id is not None
+    state = job.state
+    if state in (JobState.QUEUED, JobState.RUNNING):
+        return Stage.COMMITTING if committing else Stage.EXPLORING
+    if state is JobState.AWAITING_INPUT:
+        return Stage.AWAITING_INPUT
+    if state is JobState.AWAITING_APPROVAL:
+        return Stage.AWAITING_APPROVAL
+    if state is JobState.FAILED:
+        return Stage.FAILED
+    if state is JobState.CANCELLED:
+        return Stage.CANCELLED
+    # COMPLETED
+    if committing:
+        return Stage.DONE
+    spec = manifest.conversation if manifest else None
+    if spec and spec.commit_workflow and spec.options(job.result):
+        return Stage.CHOOSING
+    return Stage.DONE
+
+
+def _actions(stage: Stage, job: Optional[Job], task: Task) -> list[str]:
+    actions = {
+        Stage.CLARIFYING: ["answer"],
+        Stage.AWAITING_INPUT: ["answer"],
+        Stage.CHOOSING: ["choose"],
+        Stage.AWAITING_APPROVAL: ["approve"],
+    }.get(stage, [])
+    if stage is Stage.COMMITTING and job is not None and not job.dry_run and not job.approved:
+        actions = ["approve"]  # approving ahead lets it pass the gate without stopping
+    if stage is Stage.AWAITING_APPROVAL and job is not None and job.dry_run:
+        actions = []
+    if not stage.is_final:
+        actions.append("cancel")
+    return actions
+
+
+def _reply(stage: Stage, task: Task, job: Optional[Job], options: list[dict[str, Any]]) -> str:
+    if stage is Stage.CLARIFYING:
+        return (task.question or {}).get("text", "")
+    if stage is Stage.UNSUPPORTED:
+        return task.reply or "I can't do that yet."
+    if stage is Stage.EXPLORING:
+        return "Looking that up..."
+    if stage is Stage.COMMITTING:
+        return "Working on your choice..."
+    if stage in (Stage.AWAITING_INPUT, Stage.AWAITING_APPROVAL):
+        return (job.question if job else None) or ""
+    if stage is Stage.CHOOSING:
+        return f"I found {len(options)} option(s). Which one would you like?"
+    if stage is Stage.DONE:
+        return str(((job.result if job else None) or {}).get("message") or "Done.")
+    if stage is Stage.FAILED:
+        if job is None:
+            return "The job behind this task is missing."
+        return (job.errors or ["The job failed."])[0]
+    return "Cancelled."
+
+
+# ---------------------------------------------------------------------------
+# The service
+# ---------------------------------------------------------------------------
+class Conversations:
+    def __init__(
+        self,
+        tasks: TaskStore,
+        jobs: JobStore,
+        manifests: Callable[[], Sequence[PluginManifest]],
+    ) -> None:
+        self._tasks = tasks
+        self._jobs = jobs
+        self._manifests = manifests
+
+    # ------------------------------------------------------------- reading
+    def _manifest(self, name: Optional[str]) -> Optional[PluginManifest]:
+        return next((m for m in self._manifests() if m.name == name), None) if name else None
+
+    def require(self, task_id: str) -> Task:
+        return self._tasks.require(task_id)
+
+    def stage(self, task: Task) -> Stage:
+        job_id = current_job_id(task)
+        job = self._jobs.get(job_id) if job_id else None
+        return stage_of(task, job, self._manifest(task.plugin))
+
+    def view(self, task: Task) -> dict[str, Any]:
+        """Everything a client needs to show the conversation and its next step."""
+        manifest = self._manifest(task.plugin)
+        job_id = current_job_id(task)
+        job = self._jobs.get(job_id) if job_id else None
+        stage = stage_of(task, job, manifest)
+        explore = self._jobs.get(task.explore_job_id) if task.explore_job_id else None
+        spec = manifest.conversation if manifest else None
+        options = spec.options(explore.result) if spec and explore and explore.state is JobState.COMPLETED else []
+
+        question = None
+        if stage is Stage.CLARIFYING:
+            question = task.question
+        elif stage is Stage.AWAITING_INPUT and job is not None:
+            question = {"slot": job.waiting_step, "text": job.question or "", "choices": []}
+        elif stage is Stage.AWAITING_APPROVAL and job is not None:
+            question = {"slot": "approval", "text": job.question or "", "choices": []}
+
+        return {
+            "request_id": task.id,
+            "stage": stage.value,
+            "final": stage.is_final,
+            "plugin": task.plugin,
+            "workflow": job.workflow if job else (manifest.default_workflow if manifest else None),
+            # The job machine's state of the current job (None before a job exists).
+            "state": job.state.value if job else None,
+            "job": None if job is None else {
+                "id": job.id,
+                "workflow": job.workflow,
+                "state": job.state.value,
+                "dry_run": job.dry_run,
+                "approved": job.approved,
+                "cancel_requested": job.cancel_requested,
+                "current_step": job.current_step,
+                "next_step": job.next_step,
+                "waiting_step": job.waiting_step,
+            },
+            "explore_job_id": task.explore_job_id,
+            "commit_job_id": task.commit_job_id,
+            "reply": _reply(stage, task, job, options),
+            "question": question,
+            "options": options,
+            "chosen": task.chosen,
+            "draft": task.draft,
+            "result": job.result if job else None,
+            "errors": list(job.errors) if job else [],
+            "actions": _actions(stage, job, task),
+            "messages": task.messages,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+            "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+        }
+
+    # ------------------------------------------------------------ starting
+    async def start(
+        self,
+        *,
+        message: Optional[str] = None,
+        plugin: Optional[str] = None,
+        input: Optional[dict[str, Any]] = None,
+        today: Optional[date] = None,
+    ) -> tuple[Task, list[str]]:
+        """A new conversation from a message (routed, then understood) or
+        from a plugin and its input (straight to its default workflow)."""
+        task_id = str(uuid4())
+        day = today.isoformat() if today else None
+        if input is not None:
+            manifest = self._require_plugin(plugin)
+            validated = self._validated(manifest, input)
+            job_id = str(uuid4())
+            task = self._tasks.create(task_id, plugin=manifest.name, today=day, explore_job_id=job_id)
+            self._create_job(job_id, manifest, manifest.default_workflow, validated, dry_run=True)
+            return task, [job_id]
+
+        assert message is not None
+        messages = [{"role": "user", "text": message}]
+        if plugin is not None:
+            manifest = self._require_plugin(plugin)
+            reason = "plugin named by the client"
+        else:
+            manifests = list(self._manifests())
+            decision = await PluginRouter(manifests).route(message)
+            reason = decision.reason
+            if decision.outcome == "unsupported":
+                reply = decision.reply or "I can't do that yet."
+                task = self._tasks.create(
+                    task_id, today=day, outcome="unsupported", reply=reply,
+                    messages=[*messages, {"role": "assistant", "text": reply}],
+                )
+                return task, []
+            if decision.outcome == "ambiguous":
+                question = {
+                    "slot": PLUGIN_SLOT,
+                    "text": decision.reply or "Which do you want?",
+                    "choices": [{"label": name, "value": name} for name in decision.candidates],
+                }
+                task = self._tasks.create(
+                    task_id, today=day, question=question,
+                    messages=[*messages, {"role": "assistant", "text": question["text"]}],
+                )
+                return task, []
+            manifest = self._require_plugin(decision.plugin)
+        logger.info("Conversation %s goes to %s (%s)", task_id, manifest.name, reason)
+        task = self._tasks.create(task_id, plugin=manifest.name, today=day, messages=messages)
+        return await self._understand(task, manifest, message, draft=None, expecting=None)
+
+    # ----------------------------------------------------------- answering
+    async def answer(self, task_id: str, text: str) -> tuple[Task, list[str]]:
+        task = self._tasks.require(task_id)
+        stage = self.stage(task)
+        if stage is Stage.AWAITING_INPUT:
+            job_id = current_job_id(task)
+            assert job_id is not None
+            try:
+                answer_job(self._jobs, job_id, text)
+            except JobConflict as exc:
+                raise TaskConflict(str(exc)) from exc
+            task = self._save(task, messages=[*task.messages, {"role": "user", "text": text}])
+            return task, [job_id]
+        if stage is not Stage.CLARIFYING:
+            raise TaskConflict(f"The task is {stage.value}; there is no question to answer.")
+
+        question = task.question or {}
+        heard = [*task.messages, {"role": "user", "text": text}]
+        if question.get("slot") == PLUGIN_SLOT:
+            picked = await self._pick_plugin(text, question)
+            if picked is None:
+                task = self._save(task, messages=[*heard, {"role": "assistant", "text": question["text"]}])
+                return task, []
+            manifest = self._require_plugin(picked)
+            task = self._save(task, plugin=manifest.name, question=None, messages=heard)
+            first = next(m["text"] for m in task.messages if m["role"] == "user")
+            return await self._understand(task, manifest, first, draft=None, expecting=None)
+
+        manifest = self._require_plugin(task.plugin)
+        task = self._save(task, messages=heard)
+        return await self._understand(task, manifest, text, draft=task.draft, expecting=question.get("slot"))
+
+    async def _pick_plugin(self, text: str, question: dict[str, Any]) -> Optional[str]:
+        choices = [Choice.model_validate(c) for c in question.get("choices") or []]
+        value, _ = pick_choice(text, choices)
+        if value is not None:
+            return value
+        offered = {c.value for c in choices}
+        decision = await PluginRouter([m for m in self._manifests() if m.name in offered]).route(text)
+        return decision.plugin if decision.outcome == "routed" else None
+
+    async def _understand(
+        self,
+        task: Task,
+        manifest: PluginManifest,
+        message: str,
+        *,
+        draft: Optional[dict[str, Any]],
+        expecting: Optional[str],
+    ) -> tuple[Task, list[str]]:
+        spec = manifest.conversation
+        if spec is None:
+            reply = (
+                f"The {manifest.name} plugin cannot take a request in words yet. "
+                "Start it with its input instead."
+            )
+            task = self._save(task, outcome="unsupported", reply=reply,
+                              messages=[*task.messages, {"role": "assistant", "text": reply}])
+            return task, []
+        today = date.fromisoformat(task.today) if task.today else date.today()
+        try:
+            understood = await spec.understand(message, draft, expecting, today)
+        except InputRejected as exc:
+            raise TaskRejected(str(exc)) from exc
+        if not understood.complete:
+            question = understood.question or {"slot": None, "text": "Could you say more?", "choices": []}
+            task = self._save(
+                task, draft=understood.draft, question=question,
+                messages=[*task.messages, {"role": "assistant", "text": question["text"]}],
+            )
+            return task, []
+        validated = self._validated(manifest, understood.input or {})
+        job_id = str(uuid4())
+        task = self._save(task, draft=understood.draft, question=None, explore_job_id=job_id)
+        self._create_job(job_id, manifest, manifest.default_workflow, validated, dry_run=True)
+        return task, [job_id]
+
+    # ------------------------------------------------------------ choosing
+    def choose(self, task_id: str, option_id: str, choice: list[str], dry_run: bool) -> tuple[Task, list[str]]:
+        task = self._tasks.require(task_id)
+        stage = self.stage(task)
+        if stage is not Stage.CHOOSING:
+            raise TaskConflict(f"The task is {stage.value}; there is nothing to choose.")
+        manifest = self._require_plugin(task.plugin)
+        spec = manifest.conversation
+        assert spec is not None and spec.commit_workflow and spec.build_commit_input
+        explore = self._jobs.require(task.explore_job_id)
+        try:
+            commit_input = spec.build_commit_input(
+                explore.input, spec.options(explore.result), option_id, list(choice), dry_run
+            )
+        except ChoiceRejected as exc:
+            raise TaskRejected(str(exc)) from exc
+        job_id = str(uuid4())
+        # Claim the commit first: of two racing choices only one gets here.
+        task = self._save(
+            task, commit_job_id=job_id,
+            chosen={"option_id": option_id, "choice": list(choice), "dry_run": dry_run},
+        )
+        self._create_job(job_id, manifest, spec.commit_workflow, commit_input, dry_run=dry_run)
+        return task, [job_id]
+
+    # ---------------------------------------------------- approve, cancel
+    def approve(self, task_id: str) -> tuple[Task, list[str]]:
+        task = self._tasks.require(task_id)
+        stage = self.stage(task)
+        if task.commit_job_id is None or stage not in (Stage.COMMITTING, Stage.AWAITING_APPROVAL):
+            raise TaskConflict(f"The task is {stage.value}; there is nothing to approve.")
+        try:
+            _, start = approve_job(self._jobs, task.commit_job_id)
+        except JobConflict as exc:
+            raise TaskConflict(str(exc)) from exc
+        return self._tasks.require(task_id), [task.commit_job_id] if start else []
+
+    def cancel(self, task_id: str) -> Task:
+        """Cancel now; a running job stops at its next step boundary."""
+        task = self._tasks.require(task_id)
+        stage = self.stage(task)
+        if stage.is_final:
+            raise TaskConflict(f"The task is already {stage.value}.")
+        job_id = current_job_id(task)
+        job = self._jobs.get(job_id) if job_id else None
+        if job is not None and not job.state.is_final:
+            try:
+                cancel_job(self._jobs, job.id)
+            except JobConflict as exc:
+                raise TaskConflict(str(exc)) from exc
+            return self._tasks.require(task_id)
+        return self._save(task, outcome="cancelled")
+
+    # ------------------------------------------------------------- helpers
+    def _require_plugin(self, name: Optional[str]) -> PluginManifest:
+        manifest = self._manifest(name)
+        if manifest is None:
+            raise TaskNotFound(f"No plugin named '{name}' is installed.")
+        return manifest
+
+    @staticmethod
+    def _validated(manifest: PluginManifest, data: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return manifest.input_model.model_validate(data).model_dump(mode="json")
+        except ValidationError as exc:
+            raise TaskRejected(
+                [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+            ) from exc
+
+    def _create_job(
+        self, job_id: str, manifest: PluginManifest, workflow: str, data: dict[str, Any], *, dry_run: bool
+    ) -> None:
+        if workflow == manifest.default_workflow:
+            item = manifest.workflow(workflow)
+            if item is None or not item.read_only:  # the loader checks this too
+                raise TaskConflict("The plugin's default workflow is not read-only.")
+            dry_run = True
+        self._jobs.create(job_id, input=data, dry_run=dry_run, plugin=manifest.name, workflow=workflow)
+
+    def _save(self, task: Task, **fields: Any) -> Task:
+        try:
+            return self._tasks.update(task.id, task.version, **fields)
+        except StaleTask as exc:
+            raise TaskConflict("The task changed while this request was handled; read it again.") from exc

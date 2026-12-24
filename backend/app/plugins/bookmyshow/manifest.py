@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.plugins.bookmyshow.conversation import CONVERSATION
 from app.plugins.bookmyshow.metadata import METADATA
 from app.plugins.bookmyshow.models.request_fields import ExploreInput, booking_request_from_fields
 from app.plugins.interfaces.manifest import PluginManifest, WorkflowManifest
@@ -60,4 +61,5 @@ BOOKMYSHOW_MANIFEST = PluginManifest(
         "What time is Starfall showing in Chennai tonight?",
         "I want to watch Oppenheimer this weekend in Pune",
     ),
+    conversation=CONVERSATION,
 )

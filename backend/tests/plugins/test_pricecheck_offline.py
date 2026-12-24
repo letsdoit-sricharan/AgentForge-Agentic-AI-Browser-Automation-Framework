@@ -74,7 +74,7 @@ def test_a_price_check_runs_end_to_end(api, on_shop, job_store):
     assert data["cheapest"] == {"sku": "FM-3001", "name": "Volt USB-C Cable 1m", "price": 349.0, "in_stock": True}
     # Read-only: the store saw only the home page and one search.
     assert on_shop.requests == ["/", "/search?q=usb-c+cable"]
-    assert job_store.get(submitted["request_id"]).dry_run is True
+    assert job_store.get(submitted["explore_job_id"]).dry_run is True
 
 
 def test_limits_filter_and_are_explained(api, on_shop):
