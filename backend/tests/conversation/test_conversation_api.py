@@ -433,3 +433,50 @@ def test_the_stream_of_a_working_task_stops_at_its_time_limit(api, queue_only, m
     tid = start(api, "I want to watch Dune in Mumbai tomorrow, 2 tickets")["request_id"]
     events = _events(api, tid)
     assert [(kind, e["stage"]) for kind, e in events] == [("task", "EXPLORING")]
+
+
+# ---------------------------------------------------------------------------
+# Moved from the /api/bookings tests when those endpoints were removed (M13)
+# ---------------------------------------------------------------------------
+def test_a_client_cannot_make_the_explore_a_real_run(api, stub, job_store):
+    request = {"city": "Mumbai", "movie": "Dune", "show_date": TOMORROW, "ticket_count": 2, "dry_run": False}
+    response = api.post("/api/tasks", json={"plugin": "bookmyshow", "input": request, "dry_run": False})
+    assert response.status_code == 202, response.text
+    assert job_store.get(response.json()["explore_job_id"]).dry_run is True
+
+
+def test_the_commit_uses_the_stored_option_whatever_the_client_sends(api, stub, job_store):
+    task = to_choosing(api)
+    forged = {"option_id": "opt-star-1930", "seat_map": {"seat_layout_url": "http://elsewhere/pay"}}
+    body = {"option_id": "opt-star-1930", "choice": ["L5", "L6"], "chosen_option": forged, "seats": ["X1", "X2"]}
+    task = act(api, task["request_id"], "choose", body)
+    commit = job_store.get(task["commit_job_id"])
+    assert commit.workflow == "commit_workflow" and commit.dry_run is True  # dry run unless asked otherwise
+    assert commit.input["chosen_option"] == OPTIONS[0]
+    assert commit.input["chosen_seats"] == ["L5", "L6"]
+    assert commit.input["ticket_count"] == 2 and "max_seat_maps" not in commit.input
+
+
+def _awaiting_approval(api):
+    task = to_choosing(api)
+    act(api, task["request_id"], "choose", {"option_id": "opt-star-1930", "choice": ["L5", "L6"], "dry_run": False})
+    task = get(api, task["request_id"])
+    assert task["stage"] == "AWAITING_APPROVAL", task
+    return task
+
+
+def test_approving_one_task_approves_only_its_own_commit(api, stub, job_store):
+    first, second = _awaiting_approval(api), _awaiting_approval(api)
+    act(api, first["request_id"], "approve")
+    assert job_store.get(first["commit_job_id"]).approved is True
+    other = job_store.get(second["commit_job_id"])
+    assert (other.approved, other.state) == (False, JobState.AWAITING_APPROVAL)
+    assert get(api, second["request_id"])["stage"] == "AWAITING_APPROVAL"
+    assert stub.booked == [first["commit_job_id"]]
+
+
+def test_unknown_tasks_are_404_for_every_action(api, stub):
+    for action, body in (("answer", {"answer": "x"}), ("choose", {"option_id": "o", "choice": ["A1"]}),
+                         ("approve", None), ("cancel", None)):
+        act(api, "no-such-task", action, body, code=404)
+    assert api.get("/api/tasks/no-such-task").status_code == 404

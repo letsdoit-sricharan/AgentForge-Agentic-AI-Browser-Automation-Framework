@@ -17,12 +17,14 @@ from app.browser_engine.implementations.playwright.playwright_browser import Pla
 from app.browser_engine.models.browser_options import BrowserOptions
 from app.core.config import settings
 from app.jobs.runner import ExecutionOutcome
+from app.jobs.screenshots import ScreenshotRecorder
 from app.jobs.store import Job
 from app.plugins.interfaces.manifest import PluginManifest
 from app.plugins.interfaces.plugin_context import PluginContext
 from app.plugins.manager.plugin_manager import PluginManager
 from app.plugins.registry.plugin_registry import PluginRegistry
 from app.runtime.orchestrator.execution_orchestrator import ExecutionOrchestrator
+from app.runtime.events.global_bus import global_bus
 from app.runtime.orchestrator.models import OrchestratedRequest
 
 logger = logging.getLogger(__name__)
@@ -73,16 +75,22 @@ async def execute_job_in_browser(job: Job, input_data: dict[str, Any]) -> Execut
                         extra={"request_id": job.id})
             await page.goto(job.page_url)
 
-        result = await orchestrator.execute(
-            request=OrchestratedRequest(
-                plugin_name=job.plugin,
-                workflow_name=job.workflow,
-                input_data={**input_data, **workflow_input},
-            ),
-            session=session,
-            page=page,
-            plugin_context=PluginContext(runtime=None, actions=None, memory=None, configuration=None, logger=None),
-        )
+        recorder = ScreenshotRecorder(page, job.id)
+        global_bus.subscribe(recorder)
+        try:
+            result = await orchestrator.execute(
+                request=OrchestratedRequest(
+                    plugin_name=job.plugin,
+                    workflow_name=job.workflow,
+                    input_data={**input_data, **workflow_input},
+                ),
+                session=session,
+                page=page,
+                plugin_context=PluginContext(runtime=None, actions=None, memory=None, configuration=None, logger=None),
+            )
+        finally:
+            global_bus.unsubscribe(recorder)
+            await recorder.finish()
         return ExecutionOutcome(
             success=result.success,
             output=result.output or {},

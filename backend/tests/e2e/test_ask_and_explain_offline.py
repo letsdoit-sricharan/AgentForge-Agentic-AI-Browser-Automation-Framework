@@ -29,9 +29,9 @@ REQUEST = {
 
 
 def _executor():
-    from app.api.endpoints import bookings
+    from app.api.plugin_runtime import execute_job_in_browser
 
-    return bookings._execute_in_browser
+    return execute_job_in_browser
 
 
 def _data(job) -> dict:

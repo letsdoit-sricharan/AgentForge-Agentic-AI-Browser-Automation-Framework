@@ -17,6 +17,9 @@ from app.plugin_framework.workflow.workflow_result import WorkflowResult
 from app.plugins.pricecheck.models import PriceQuery
 from app.plugins.pricecheck.store_page import StorePage
 from app.recovery import RecoveryEngine
+from app.runtime.events.event_types import WorkflowEventType
+from app.runtime.events.global_bus import global_bus
+from app.runtime.events.workflow_event import WorkflowEvent
 
 PLUGIN = "pricecheck"
 
@@ -119,8 +122,24 @@ class LookupWorkflow(Workflow):
         query = _query(context)
         recovery = RecoveryEngine.for_job(PLUGIN)
         recoveries: list[dict] = []
+        job_id = str(context.input_data.get("request_id") or "unknown")
+
+        def emit(kind: WorkflowEventType, step: str | None = None, message: str | None = None) -> None:
+            global_bus.publish(
+                WorkflowEvent(
+                    event_type=kind,
+                    execution_id=job_id,
+                    workflow_id=self.name,
+                    source=self.name,
+                    task_name=step,
+                    payload={"message": message} if message else {},
+                )
+            )
+
+        emit(WorkflowEventType.WORKFLOW_STARTED)
         for step in self.steps:
             ensure_allowed(step, context)
+            emit(WorkflowEventType.TASK_STARTED, step.name)
             result = await step.execute(context)
             if not result.success:
                 outcome = await recovery.recover(step, context, result)
@@ -129,15 +148,20 @@ class LookupWorkflow(Workflow):
                 if outcome.recovered and outcome.result is not None:
                     result = outcome.result
             if not result.success:
+                emit(WorkflowEventType.TASK_FAILED, step.name, result.message)
+                emit(WorkflowEventType.WORKFLOW_FAILED, message=f"{step.name}: {result.message}")
                 return WorkflowResult(
                     success=False,
                     message=f"{step.name}: {result.message}",
                     data={"recoveries": recoveries},
                 )
+            emit(WorkflowEventType.TASK_COMPLETED, step.name, result.message)
         check = context.state["price_check"]
+        message = summary(query, check["found"], check["matches"])
+        emit(WorkflowEventType.WORKFLOW_COMPLETED, message=message)
         return WorkflowResult(
             success=True,
-            message=summary(query, check["found"], check["matches"]),
+            message=message,
             data={
                 "query": query.model_dump(),
                 "found": check["found"],

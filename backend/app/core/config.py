@@ -108,6 +108,10 @@ class Settings(BaseSettings):
     # Artifacts (screenshots, traces, page dumps). Git-ignored.
     # -----------------------------------------------------------------------
     ARTIFACTS_DIR: Path = BASE_DIR / "artifacts"
+    # One screenshot after each step of a job, shown as the job's progress
+    # (M13). Files under JOB_SCREENSHOTS_DIR/<job id>/.
+    JOB_SCREENSHOTS: bool = True
+    JOB_SCREENSHOTS_DIR: Path = BASE_DIR / "artifacts" / "jobs"
 
     # -----------------------------------------------------------------------
     # Logging

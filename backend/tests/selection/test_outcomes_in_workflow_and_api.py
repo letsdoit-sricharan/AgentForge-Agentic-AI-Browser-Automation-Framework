@@ -72,19 +72,20 @@ async def test_an_ordinary_failure_still_gets_recovery():  # control for the tes
 
 
 # ---------------------------------------------------------------------------
-# API: the limits are validated before a job is created
+# API: the limits are validated before a job is created (POST /api/tasks with
+# the plugin's input, as a client that already has the request sends it)
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def client(job_store, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from app.api.endpoints import bookings
+    from app.api.endpoints import tasks
     from app.main import app
 
     async def no_browser(request_id):  # these tests stop at the job record
         return None
 
-    monkeypatch.setattr(bookings, "_run_job", no_browser)
+    monkeypatch.setattr(tasks, "_run_task", no_browser)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -92,26 +93,33 @@ def client(job_store, monkeypatch):
 BODY = {"city": "Chennai", "movie": "Starfall", "show_date": DAY.isoformat(), "ticket_count": 2}
 
 
+def _task(client, request):
+    return client.post("/api/tasks", json={"plugin": "bookmyshow", "input": request})
+
+
 @pytest.mark.parametrize(
-    "limits",
+    "bad",
     [
         {"earliest_time": "teatime"},
         {"latest_time": "25:00"},
         {"earliest_time": "10 PM", "latest_time": "6 PM"},
         {"max_price": 0},
         {"max_price": -100},
+        {"ticket_count": 0},
+        {"ticket_count": 11},
+        {"show_date": "not-a-date"},
+        {"movie": None},
     ],
 )
-@pytest.mark.parametrize("path", ["/api/bookings/", "/api/bookings/explore"])
-def test_bad_limits_are_rejected(client, job_store, path, limits):
-    response = client.post(path, json={**BODY, **limits})
+def test_bad_requests_are_rejected_and_start_no_job(client, job_store, bad):
+    request = {k: v for k, v in {**BODY, **bad}.items() if v is not None}
+    response = _task(client, request)
     assert response.status_code == 422, response.text
+    assert job_store.list_jobs() == []
 
 
 def test_limits_are_stored_on_the_job(client, job_store):
-    response = client.post(
-        "/api/bookings/", json={**BODY, "earliest_time": " 6 PM ", "latest_time": "21:30", "max_price": 300}
-    )
+    response = _task(client, {**BODY, "earliest_time": " 6 PM ", "latest_time": "21:30", "max_price": 300})
     assert response.status_code == 202, response.text
-    job = job_store.require(response.json()["request_id"])
+    job = job_store.require(response.json()["explore_job_id"])
     assert (job.input["earliest_time"], job.input["latest_time"], job.input["max_price"]) == ("6 PM", "21:30", 300.0)

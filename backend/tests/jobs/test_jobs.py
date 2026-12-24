@@ -494,83 +494,12 @@ async def test_cancel_requested_before_a_restart_is_honoured(job_store):
 
 
 # ---------------------------------------------------------------------------
-# HTTP API
+# Server startup (the HTTP side of jobs is tests/conversation, /api/tasks)
 # ---------------------------------------------------------------------------
-@pytest.fixture
-def api(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from app.api.endpoints import bookings
-    from app.main import app
-
-    started: list[str] = []
-
-    async def fake_run_job(request_id):
-        started.append(request_id)
-
-    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
-    with TestClient(app) as client:
-        client.started = started
-        yield client
-
-
-BOOKING = {"city": "Mumbai", "movie": "Dune", "show_date": REQUEST.show_date.isoformat()}
-
-
-class TestJobAPI:
-    def test_submitted_job_is_stored(self, api, job_store):
-        rid = api.post("/api/bookings/", json=BOOKING).json()["request_id"]
-        job = job_store.get(rid)
-        assert job.state is JobState.QUEUED and job.input["movie"] == "Dune"
-        assert api.started == [rid]
-        assert api.get(f"/api/bookings/{rid}").json()["status"] == "QUEUED"
-
-    def test_waiting_job_shows_its_question_and_takes_an_answer(self, api, job_store):
-        rid = api.post("/api/bookings/", json=BOOKING).json()["request_id"]
-        job_store.transition(rid, JobState.RUNNING)
-        job_store.transition(rid, JobState.AWAITING_INPUT, question="Which seat?", waiting_step="seats")
-
-        body = api.get(f"/api/bookings/{rid}").json()
-        assert (body["status"], body["question"], body["waiting_step"]) == (
-            "AWAITING_INPUT", "Which seat?", "seats")
-
-        r = api.post(f"/api/bookings/{rid}/answer", json={"answer": "A1"})
-        assert r.status_code == 200 and r.json()["status"] == "QUEUED"
-        assert job_store.get(rid).answers == {"seats": "A1"}
-        assert api.started == [rid, rid]  # resumed
-
-    def test_answer_when_not_waiting_is_409(self, api):
-        rid = api.post("/api/bookings/", json=BOOKING).json()["request_id"]
-        assert api.post(f"/api/bookings/{rid}/answer", json={"answer": "x"}).status_code == 409
-        assert api.post("/api/bookings/nope/answer", json={"answer": "x"}).status_code == 404
-
-    def test_approve_a_waiting_job_resumes_it(self, api, job_store):
-        rid = api.post("/api/bookings/", json={**BOOKING, "dry_run": False}).json()["request_id"]
-        job_store.transition(rid, JobState.RUNNING)
-        job_store.transition(rid, JobState.AWAITING_APPROVAL, waiting_step="contact_details")
-        r = api.post(f"/api/bookings/{rid}/approve")
-        assert r.status_code == 200 and r.json()["status"] == "QUEUED"
-        assert api.started == [rid, rid]
-
-    def test_cancel(self, api, job_store):
-        rid = api.post("/api/bookings/", json=BOOKING).json()["request_id"]
-        r = api.post(f"/api/bookings/{rid}/cancel")
-        assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
-        assert api.post(f"/api/bookings/{rid}/cancel").status_code == 409
-        assert api.post("/api/bookings/nope/cancel").status_code == 404
-
-    def test_cancel_running_job_is_deferred(self, api, job_store):
-        rid = api.post("/api/bookings/", json=BOOKING).json()["request_id"]
-        job_store.transition(rid, JobState.RUNNING)
-        body = api.post(f"/api/bookings/{rid}/cancel").json()
-        assert (body["status"], body["cancel_requested"]) == ("RUNNING", True)
-        assert api.get(f"/api/bookings/{rid}").json()["cancel_requested"] is True
-
-
 def test_server_startup_resumes_interrupted_jobs(monkeypatch, job_store):
     from fastapi.testclient import TestClient
 
-    from app.api.endpoints import bookings
+    from app.api.endpoints import tasks
     from app.main import app
 
     started: list[str] = []
@@ -578,7 +507,7 @@ def test_server_startup_resumes_interrupted_jobs(monkeypatch, job_store):
     async def fake_run_job(request_id):
         started.append(request_id)
 
-    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
+    monkeypatch.setattr(tasks, "_run_task", fake_run_job)
     new_job(job_store)
     job_store.transition(JOB, JobState.RUNNING)
     job_store.update(JOB, next_step=4)

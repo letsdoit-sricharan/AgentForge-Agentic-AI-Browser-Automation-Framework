@@ -49,9 +49,9 @@ CONTACT_STEP_INDEX = 9  # open_homepage ... skip_food are 0-8; contact_details i
 
 
 def _executor():
-    from app.api.endpoints import bookings
+    from app.api.plugin_runtime import execute_job_in_browser
 
-    return bookings._execute_in_browser
+    return execute_job_in_browser
 
 
 def _booking_state(job) -> dict:

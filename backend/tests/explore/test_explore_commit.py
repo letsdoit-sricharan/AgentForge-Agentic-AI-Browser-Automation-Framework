@@ -11,7 +11,6 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.jobs.states import JobState
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.explore.options import (
     ChoiceError,
@@ -306,94 +305,3 @@ OPTION = {"option_id": "star730", "seat_map": {"seat_layout_url": "http://fixtur
 async def test_commit_cannot_start_without_a_chosen_option_and_seats(input_data, message):
     result = await CommitWorkflow().execute(_commit_context(**input_data))
     assert result.success is False and message in result.message
-
-
-# ---------------------------------------------------------------------------
-# HTTP API
-# ---------------------------------------------------------------------------
-EXPLORE = {"city": "Chennai", "movie": "Starfall", "show_date": DAY, "ticket_count": 2}
-
-
-@pytest.fixture
-def api(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from app.api.endpoints import bookings
-    from app.main import app
-
-    started: list[str] = []
-
-    async def fake_run_job(request_id):
-        started.append(request_id)
-
-    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
-    with TestClient(app) as client:
-        client.started = started
-        yield client
-
-
-def _finish_explore(job_store, rid, options):
-    job_store.transition(rid, JobState.RUNNING, reason="test")
-    job_store.transition(
-        rid, JobState.COMPLETED, reason="test", result={"success": True, "data": {"options": options}}
-    )
-
-
-def test_explore_is_queued_as_a_read_only_job(api, job_store):
-    resp = api.post("/api/bookings/explore", json={**EXPLORE, "dry_run": False, "max_seat_maps": 2})
-    assert resp.status_code == 202
-    job = job_store.get(resp.json()["request_id"])
-    assert job.workflow == "explore_workflow" and job.dry_run is True  # dry_run in the body is ignored
-    assert job.input["max_seat_maps"] == 2
-    assert api.started == [job.id]
-    assert api.post("/api/bookings/explore", json={**EXPLORE, "max_seat_maps": 11}).status_code == 422
-
-
-def test_options_exist_only_for_a_completed_explore(api, job_store):
-    rid = api.post("/api/bookings/explore", json=EXPLORE).json()["request_id"]
-    assert api.get(f"/api/bookings/{rid}/options").status_code == 409
-    _finish_explore(job_store, rid, _explored())
-    body = api.get(f"/api/bookings/{rid}/options").json()
-    assert [o["option_id"] for o in body["options"]] == ["star730", "star1115", "gal730"]
-    assert body["request"]["city"] == "Chennai"
-
-    booking = api.post("/api/bookings/", json=EXPLORE).json()["request_id"]
-    assert api.get(f"/api/bookings/{booking}/options").status_code == 409
-    assert api.get("/api/bookings/missing/options").status_code == 404
-
-
-def test_commit_creates_a_job_from_the_stored_option(api, job_store):
-    rid = api.post("/api/bookings/explore", json=EXPLORE).json()["request_id"]
-    _finish_explore(job_store, rid, _explored())
-    forged = {"seat_map": {"seat_layout_url": "http://elsewhere/pay"}}
-    resp = api.post(
-        f"/api/bookings/{rid}/commit",
-        json={"option_id": "star730", "seats": ["L5", "L6"], "chosen_option": forged},
-    )
-    assert resp.status_code == 202
-    job = job_store.get(resp.json()["request_id"])
-    assert job.workflow == "commit_workflow" and job.dry_run is True
-    assert job.input["chosen_option"] == _explored()[0]  # from the explore result, not the body
-    assert job.input["chosen_seats"] == ["L5", "L6"] and job.input["explore_job_id"] == rid
-    assert job.input["ticket_count"] == 2 and "max_seat_maps" not in job.input
-    assert api.started[-1] == job.id
-
-
-def test_commit_refuses_what_cannot_be_committed(api, job_store):
-    rid = api.post("/api/bookings/explore", json=EXPLORE).json()["request_id"]
-    choice = {"option_id": "star730", "seats": ["L5", "L6"]}
-    assert api.post(f"/api/bookings/{rid}/commit", json=choice).status_code == 409  # not explored yet
-    _finish_explore(job_store, rid, _explored())
-    for bad in (
-        {"option_id": "nope", "seats": ["L5", "L6"]},
-        {"option_id": "gal730", "seats": ["L5", "L6"]},
-        {"option_id": "star1115", "seats": ["L5", "L6"]},
-        {"option_id": "star730", "seats": ["L5", "B2"]},
-        {"option_id": "star730", "seats": ["L5"]},
-    ):
-        resp = api.post(f"/api/bookings/{rid}/commit", json=bad)
-        assert resp.status_code == 422, bad
-    assert api.post(f"/api/bookings/{rid}/commit", json={"seats": ["L5", "L6"]}).status_code == 422
-    assert api.post("/api/bookings/missing/commit", json=choice).status_code == 404
-    jobs = [j.workflow for j in job_store.list_jobs()]
-    assert "commit_workflow" not in jobs

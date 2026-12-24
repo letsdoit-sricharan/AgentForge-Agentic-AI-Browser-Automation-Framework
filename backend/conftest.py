@@ -126,6 +126,16 @@ def fix_store():
 
 
 @pytest.fixture(autouse=True)
+def job_screenshots(tmp_path, monkeypatch):
+    """Job screenshots (M13) go to the test's own folder, never artifacts/."""
+    from app.core.config import settings
+
+    folder = tmp_path / "job-screenshots"
+    monkeypatch.setattr(settings, "JOB_SCREENSHOTS_DIR", folder)
+    return folder
+
+
+@pytest.fixture(autouse=True)
 def task_store():
     """Every test gets its own empty conversation store (M12), never agentforge.db."""
     from app.conversation.store import TaskStore, set_task_store

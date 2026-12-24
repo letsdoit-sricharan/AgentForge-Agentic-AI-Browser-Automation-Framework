@@ -2,19 +2,18 @@
 AgentForge Backend — Application Entry Point.
 
 Creates and configures the FastAPI application, registers all routers,
-mounts the static demo UI, and manages application lifecycle events.
+and manages application lifecycle events. The user interface is the React
+app in frontend/ (it talks to /api/tasks).
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
-from app.api.endpoints import bookings, tasks
+from app.api.endpoints import tasks
 from app.core.config import settings
 from app.core.logger import logger
 
@@ -36,7 +35,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     logger.info("=" * 60)
 
     if settings.JOBS_RESUME_ON_STARTUP:
-        bookings.resume_interrupted_jobs()
+        tasks.resume_interrupted_jobs()
 
     yield
 
@@ -79,21 +78,8 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 # Routers
 # ---------------------------------------------------------------------------
-app.include_router(
-    bookings.router,
-    prefix="/api/bookings",
-    tags=["Bookings"],
-)
 app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"])
 app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"])
-
-# ---------------------------------------------------------------------------
-# Static demo UI
-# ---------------------------------------------------------------------------
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-if STATIC_DIR.exists():
-    app.mount("/demo", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
-
 
 # ---------------------------------------------------------------------------
 # Root & health endpoints

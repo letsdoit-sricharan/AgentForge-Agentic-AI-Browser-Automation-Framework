@@ -14,7 +14,7 @@ AI_project/
 ├── backend/              # FastAPI Application (Python)
 │   ├── app/              # Core API Logic, Database, Models & Schemas
 │   └── tests/            # Backend unit & integration tests
-├── frontend/             # Next.js Application (TypeScript & TailwindCSS)
+├── frontend/             # React + Vite chat app (TypeScript), see frontend/README.md
 ├── runtime/              # Agent Orchestration (Intent, Planning, Execution, State, etc.)
 ├── browser_engine/       # Isolated Playwright-based Browser Automation Layer
 ├── plugins/              # Independent Website Integrations

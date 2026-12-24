@@ -15,8 +15,8 @@ export const NotFound: React.FC = () => {
         <h1 style={{ fontSize: '4rem', color: 'var(--color-text-secondary)', marginBottom: '1rem' }}>404</h1>
         <h2>Page Not Found</h2>
         <p style={{ margin: '1rem 0' }}>The requested resource does not exist.</p>
-        <Link to={ROUTES.DASHBOARD} style={{ color: 'var(--color-primary)', textDecoration: 'underline' }}>
-          Return to Dashboard
+        <Link to={ROUTES.HOME} style={{ color: 'var(--color-primary)', textDecoration: 'underline' }}>
+          Start a new task
         </Link>
       </div>
     </PageContainer>

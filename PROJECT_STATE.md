@@ -20,7 +20,7 @@ multi-step workflows — all through a reusable, testable framework.
 ```
 ┌─────────────────────────────────────────────────┐
 │  API Layer (FastAPI)                            │
-│  POST /api/bookings/   GET /api/bookings/{id}   │
+│  /api/tasks: ask, answer, choose, approve       │
 └────────────────────┬────────────────────────────┘
                      │
 ┌────────────────────▼────────────────────────────┐

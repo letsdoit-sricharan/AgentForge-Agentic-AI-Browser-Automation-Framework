@@ -13,7 +13,9 @@ driven by plugin manifests; no plugin is named in this file.
     POST /api/tasks/{id}/approve       approve the commit job's irreversible steps
     POST /api/tasks/{id}/cancel        cancel the conversation (and its job)
     GET  /api/tasks/{id}/stream        server-sent events: the task as it changes,
-                                       and the steps of its jobs
+                                       the steps of its jobs and their screenshots
+    GET  /api/tasks/{id}/screenshots   the screenshots of its jobs (M13)
+    GET  /api/tasks/{id}/screenshots/{job id}/{index}   one screenshot (JPEG)
 
 The stages and how they follow the job machine are in app/conversation.
 """
@@ -28,7 +30,7 @@ from datetime import date
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app.api.plugin_runtime import execute_job_in_browser, manifest_for, manifests
@@ -39,7 +41,8 @@ from app.conversation import (
     TaskRejected,
     get_task_store,
 )
-from app.jobs.runner import JobRunner
+from app.jobs.runner import JobRunner, recover_interrupted_jobs
+from app.jobs.screenshots import list_screenshots, screenshot_file
 from app.jobs.store import get_job_store
 from app.routing import PluginRouter
 from app.runtime.events.global_bus import get_execution_events
@@ -132,6 +135,26 @@ async def _run_task(request_id: str) -> None:
     job = await JobRunner(get_job_store(), execute_job_in_browser).run(request_id)
     if job is not None:
         logger.info("Job left in state %s", job.state.value, extra={"request_id": request_id})
+
+
+# Strong references to jobs resumed at startup (asyncio keeps only weak ones).
+_startup_tasks: set[asyncio.Task] = set()
+
+
+def resume_interrupted_jobs() -> list[str]:
+    """Called once at startup: re-queue the jobs a restart interrupted and run them.
+
+    A job interrupted inside an irreversible step is failed instead, never
+    resumed (app.jobs.runner.recover_interrupted_jobs).
+    """
+    job_ids = recover_interrupted_jobs(get_job_store())
+    for job_id in job_ids:
+        task = asyncio.get_running_loop().create_task(_run_task(job_id))
+        _startup_tasks.add(task)
+        task.add_done_callback(_startup_tasks.discard)
+    if job_ids:
+        logger.info("Resuming %d job(s) after restart", len(job_ids))
+    return job_ids
 
 
 def _start(background_tasks: BackgroundTasks, job_ids: list[str]) -> None:
@@ -241,6 +264,38 @@ def _step_event(job_id: str, event: Any) -> dict[str, Any]:
     }
 
 
+def _shot(request_id: str, job_id: str, shot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "job_id": job_id,
+        "index": shot["index"],
+        "step": shot["step"],
+        "url": f"/api/tasks/{request_id}/screenshots/{job_id}/{shot['index']}",
+    }
+
+
+def _job_ids(task: Any) -> list[str]:
+    return [j for j in (task.explore_job_id, task.commit_job_id) if j]
+
+
+@tasks_router.get("/{request_id}/screenshots", summary="Screenshots of the task's jobs, oldest first")
+async def task_screenshots(request_id: str) -> list[dict[str, Any]]:
+    task = _task_or_404(_service(), request_id)
+    return [_shot(request_id, j, s) for j in _job_ids(task) for s in list_screenshots(j)]
+
+
+@tasks_router.get(
+    "/{request_id}/screenshots/{job_id}/{index}",
+    summary="One screenshot (JPEG)",
+    response_class=FileResponse,
+)
+async def task_screenshot(request_id: str, job_id: str, index: int) -> FileResponse:
+    task = _task_or_404(_service(), request_id)
+    path = screenshot_file(job_id, index) if job_id in _job_ids(task) else None
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No such screenshot.")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
 def _sse(kind: str, data: dict[str, Any]) -> str:
     return f"event: {kind}\ndata: {json.dumps(data, default=str)}\n\n"
 
@@ -248,13 +303,15 @@ def _sse(kind: str, data: dict[str, Any]) -> str:
 @tasks_router.get("/{request_id}/stream", summary="Server-sent events: the task and its steps")
 async def stream_task(request_id: str) -> StreamingResponse:
     """``task`` events carry the whole task view each time it changes;
-    ``step`` events carry each step event of its jobs. The stream ends once
-    the task is final or waits for the user."""
+    ``step`` events carry each step event of its jobs and ``screenshot``
+    events each new screenshot. The stream ends once the task is final or
+    waits for the user."""
     _task_or_404(_service(), request_id)
 
     async def events():
         service = _service()
         seen: dict[str, int] = {}
+        shown: set[tuple[str, int]] = set()
         last = None
         deadline = time.monotonic() + STREAM_MAX_SECONDS
         while True:
@@ -266,6 +323,10 @@ async def stream_task(request_id: str) -> StreamingResponse:
                 for event in found[seen.get(job_id, 0):]:
                     yield _sse("step", _step_event(job_id, event))
                 seen[job_id] = len(found)
+                for shot in list_screenshots(job_id):
+                    if (job_id, shot["index"]) not in shown:
+                        shown.add((job_id, shot["index"]))
+                        yield _sse("screenshot", _shot(request_id, job_id, shot))
             view = service.view(task)
             snapshot = json.dumps({k: v for k, v in view.items() if k != "updated_at"}, default=str)
             if snapshot != last:

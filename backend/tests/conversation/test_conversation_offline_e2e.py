@@ -80,3 +80,14 @@ def test_a_price_check_conversation_on_the_fixture_shop(api, on_shop):
     assert task["result"]["data"]["cheapest"]["sku"] == "FM-3001"
     assert task["reply"] == task["result"]["message"]
     assert on_shop.requests == ["/", "/search?q=usb-c+cable"]
+
+    # M13: a real screenshot after each step, and one at the end; the stream
+    # replays the job's steps (the price check now publishes them too).
+    shots = _ok(api.get(f"/api/tasks/{task['request_id']}/screenshots"))
+    assert [s["step"] for s in shots] == ["open_store", "search_product", "read_results", "end"]
+    image = api.get(shots[-1]["url"])
+    assert image.status_code == 200 and image.content[:2] == b"\xff\xd8"  # a JPEG
+    with api.stream("GET", f"/api/tasks/{task['request_id']}/stream") as response:
+        body = "".join(response.iter_text())
+    for step in ("open_store", "search_product", "read_results"):
+        assert f'"step": "{step}", "event_type": "workflow.task.completed"' in body

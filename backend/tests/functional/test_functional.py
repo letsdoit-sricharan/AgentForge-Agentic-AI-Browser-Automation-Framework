@@ -1,159 +1,27 @@
 """
 Functional tests for AgentForge.
 
-These exercise real code paths end to end, but stay fully offline:
-  * No request ever reaches in.bookmyshow.com (the booking background job is stubbed).
-  * No LLM call is ever made (keys are blanked by the root conftest; the
-    parse-prompt tests use the heuristic parser).
+These exercise real code paths, but stay fully offline:
+  * No request ever reaches in.bookmyshow.com.
+  * No LLM call is ever made (keys are blanked by the root conftest).
   * Browser tests run headless Chromium against local HTML files only.
+
+The HTTP API is tested in tests/conversation (/api/tasks).
 """
 
 from __future__ import annotations
 
-from datetime import date, timedelta
-
 import pytest
-from fastapi.testclient import TestClient
-
-
-VALID_BOOKING = {
-    "city": "Mumbai",
-    "movie": "Dune",
-    "show_date": (date.today() + timedelta(days=1)).isoformat(),
-    "ticket_count": 2,
-}
 
 
 # ---------------------------------------------------------------------------
-# Safety fixtures
-# ---------------------------------------------------------------------------
-@pytest.fixture
-def api(monkeypatch):
-    """TestClient with the live-browser booking job replaced by a recorder."""
-    from app.api.endpoints import bookings
-    from app.jobs import JobState, get_job_store
-    from app.main import app
-
-    calls: list[tuple[str, object]] = []
-
-    async def fake_run_job(request_id):
-        store = get_job_store()
-        calls.append((request_id, store.get(request_id)))
-        store.transition(request_id, JobState.RUNNING)
-        store.transition(
-            request_id,
-            JobState.COMPLETED,
-            result={"success": True, "message": "stubbed", "data": {"seats": ["A1"]}},
-        )
-
-    monkeypatch.setattr(bookings, "_run_job", fake_run_job)
-    with TestClient(app) as client:
-        client.calls = calls
-        yield client
-
-
-# ---------------------------------------------------------------------------
-# 1. HTTP API
-# ---------------------------------------------------------------------------
-class TestBookingAPI:
-    def test_submit_valid_booking_is_queued(self, api):
-        r = api.post("/api/bookings/", json=VALID_BOOKING)
-        assert r.status_code == 202, r.text
-        body = r.json()
-        assert body["request_id"]
-        assert body["status"].lower() == "queued"
-        assert len(api.calls) == 1
-        assert api.calls[0][1].input["movie"] == "Dune"
-
-    def test_status_roundtrip_after_job(self, api):
-        rid = api.post("/api/bookings/", json=VALID_BOOKING).json()["request_id"]
-        r = api.get(f"/api/bookings/{rid}")
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["result"]["success"] is True
-        assert body["result"]["data"] == {"seats": ["A1"]}
-
-    def test_unknown_request_id_is_404(self, api):
-        assert api.get("/api/bookings/does-not-exist").status_code == 404
-
-    @pytest.mark.parametrize(
-        "patch",
-        [
-            {"ticket_count": 0},
-            {"ticket_count": 11},
-            {"show_date": "not-a-date"},
-            {"movie": None},
-        ],
-    )
-    def test_invalid_booking_rejected(self, api, patch):
-        payload = {**VALID_BOOKING, **patch}
-        payload = {k: v for k, v in payload.items() if v is not None}
-        r = api.post("/api/bookings/", json=payload)
-        assert r.status_code == 422
-        assert api.calls == [], "invalid input must never start a browser job"
-
-    def test_events_for_unknown_id_is_empty_list(self, api):
-        r = api.get("/api/bookings/nope/events")
-        assert r.status_code == 200
-        assert r.json() == []
-
-    def test_demo_ui_is_served(self, api):
-        r = api.get("/demo/")
-        assert r.status_code == 200
-        assert "<html" in r.text.lower()
-
-
-# ---------------------------------------------------------------------------
-# 2. Planner (natural-language -> structured booking), offline fallback
-# ---------------------------------------------------------------------------
-class TestPromptParsing:
-    def test_parse_prompt_uses_offline_fallback(self, api):
-        r = api.post(
-            "/api/bookings/parse-prompt",
-            json={"prompt": "Book 2 tickets for Dune in Mumbai tomorrow"},
-        )
-        assert r.status_code == 200, r.text
-        assert r.json()["status"] == "complete"
-        assert r.json()["source"] == "rules"
-        b = r.json()["booking_input"]
-        assert b["ticket_count"] == 2
-        assert "mumbai" in b["city"].lower()
-        assert "dune" in b["movie"].lower()
-        assert b["show_date"] == (date.today() + timedelta(days=1)).isoformat()
-
-    def test_incomplete_prompt_asks_instead_of_guessing(self, api):
-        r = api.post("/api/bookings/parse-prompt", json={"prompt": "Book 2 tickets for Dune tomorrow"})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["status"] == "needs_input"
-        assert body["booking_input"] is None
-        assert body["question"]["slot"] == "city"
-        assert body["draft"]["city"] is None
-
-    def test_llm_failure_falls_back_to_rules(self, api, monkeypatch):
-        from app.llm import FakeLLMClient, LLMRateLimited
-        from app.understanding import understander
-
-        monkeypatch.setattr(
-            understander, "job_llm_client", lambda: FakeLLMClient([LLMRateLimited("free-tier limit")])
-        )
-        r = api.post(
-            "/api/bookings/parse-prompt",
-            json={"prompt": "Book 2 tickets for Dune in Mumbai tomorrow"},
-        )
-        assert r.status_code == 200, r.text
-        assert r.json()["status"] == "complete"
-        assert r.json()["source"] == "rules"
-
-
-# ---------------------------------------------------------------------------
-# 3. Plugin system + workflow contract
+# 1. Plugin system + workflow contract
 # ---------------------------------------------------------------------------
 class TestPluginAndWorkflow:
     def test_bookmyshow_plugin_is_discovered(self):
-        from app.api.endpoints import bookings
+        from app.api.plugin_runtime import orchestrator
 
-        assert "bookmyshow" in bookings._orchestrator.get_available_plugins()
+        assert "bookmyshow" in orchestrator.get_available_plugins()
 
     def test_workflow_core_step_order(self):
         from app.plugins.bookmyshow.workflows.booking_workflow import BookingWorkflow
@@ -192,7 +60,7 @@ class TestPluginAndWorkflow:
 
 
 # ---------------------------------------------------------------------------
-# 4. Browser engine, real headless Chromium, local files only
+# 2. Browser engine, real headless Chromium, local files only
 # ---------------------------------------------------------------------------
 FORM_HTML = """<!doctype html><html><head><title>AF Test</title></head><body>
 <input id="name"><button id="go" onclick="document.getElementById('out').textContent='Hello '+document.getElementById('name').value">Go</button>

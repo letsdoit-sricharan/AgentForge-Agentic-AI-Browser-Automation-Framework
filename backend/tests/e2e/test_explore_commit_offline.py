@@ -36,9 +36,9 @@ COMMIT_CONTACT_INDEX = 3  # open_chosen_show, choose_seats, skip_food, contact_d
 
 
 def _executor():
-    from app.api.endpoints import bookings
+    from app.api.plugin_runtime import execute_job_in_browser
 
-    return bookings._execute_in_browser
+    return execute_job_in_browser
 
 
 def _state(job) -> dict:
@@ -113,32 +113,19 @@ async def test_explore_returns_the_real_options_and_selects_nothing(on_fixture_s
 async def test_commit_from_a_chosen_option_selects_exactly_the_chosen_seats(
     on_fixture_site, job_store, monkeypatch
 ):
-    from fastapi.testclient import TestClient
-
-    from app.api.endpoints import bookings
-    from app.main import app
+    from app.plugins.bookmyshow.conversation import build_commit_input, options
 
     explore = await _explore(on_fixture_site, job_store)
 
-    # The user reads the options through the API and picks two adjacent
-    # EXECUTIVE seats at Starlight 7:30 PM (not the only free pair).
-    queued: list[str] = []
-
-    async def queue_only(request_id):
-        queued.append(request_id)
-
-    monkeypatch.setattr(bookings, "_run_job", queue_only)
-    with TestClient(app) as client:
-        options = client.get(f"/api/bookings/{explore.id}/options").json()["options"]
-        option = next(o for o in options if o["matches_request"])
-        executive = next(c for c in option["seat_map"]["categories"] if c["name"] == "EXECUTIVE")
-        seats = executive["adjacent_runs"][-1][:2]
-        resp = client.post(
-            f"/api/bookings/{explore.id}/commit", json={"option_id": option["option_id"], "seats": seats}
-        )
-    assert resp.status_code == 202, resp.text
-    commit_id = resp.json()["request_id"]
-    assert queued == [commit_id]
+    # The user reads the explored options and picks two adjacent EXECUTIVE
+    # seats at Starlight 7:30 PM (not the only free pair). The commit input is
+    # built as /api/tasks/{id}/choose builds it: from the stored option.
+    option = next(o for o in options(explore.result) if o["matches_request"])
+    executive = next(c for c in option["seat_map"]["categories"] if c["name"] == "EXECUTIVE")
+    seats = executive["adjacent_runs"][-1][:2]
+    commit_input = build_commit_input(explore.input, options(explore.result), option["option_id"], seats, True)
+    commit_id = "commit-1"
+    job_store.create(commit_id, input=commit_input, dry_run=True, plugin="bookmyshow", workflow="commit_workflow")
 
     on_fixture_site.requests.clear()
     job = await JobRunner(job_store, _executor()).run(commit_id)
