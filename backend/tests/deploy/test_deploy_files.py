@@ -75,6 +75,16 @@ def test_startup_order_waits_for_health(compose):
     assert "healthcheck" in services["db"]
 
 
+def test_published_images_name_their_repository(compose):
+    """GitHub's registry refuses a new package from a workflow without this label."""
+    for name in ("api", "web"):
+        labels = compose["services"][name]["build"]["labels"]
+        assert labels["org.opencontainers.image.source"] == "${AGENTFORGE_SOURCE_URL:-}"
+    rel = workflow("release.yml")
+    (push,) = [s for s in rel["jobs"]["publish"]["steps"] if s.get("name") == "Build and push"]
+    assert push["env"]["AGENTFORGE_SOURCE_URL"] == "${{ github.server_url }}/${{ github.repository }}"
+
+
 def test_backend_image():
     text = (ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
     assert re.search(r"^FROM mcr\.microsoft\.com/playwright/python:v\$\{PLAYWRIGHT_VERSION\}-noble$", text, re.M)

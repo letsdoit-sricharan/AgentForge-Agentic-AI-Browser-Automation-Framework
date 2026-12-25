@@ -13,6 +13,10 @@ x-backend: &backend
   image: ${AGENTFORGE_IMAGE_PREFIX:-agentforge}-backend:${AGENTFORGE_TAG:-local}
   build:
     context: ./backend
+    labels:
+      # Links a published image to its repository (GitHub's registry needs
+      # it before a workflow may create the package). Set by release.yml.
+      org.opencontainers.image.source: ${AGENTFORGE_SOURCE_URL:-}
   restart: unless-stopped
   env_file:
     - path: ./.env
@@ -72,6 +76,10 @@ services:
     image: ${AGENTFORGE_IMAGE_PREFIX:-agentforge}-web:${AGENTFORGE_TAG:-local}
     build:
       context: ./frontend
+      labels:
+        # Links a published image to its repository (GitHub's registry needs
+        # it before a workflow may create the package). Set by release.yml.
+        org.opencontainers.image.source: ${AGENTFORGE_SOURCE_URL:-}
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:80}

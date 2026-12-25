@@ -117,6 +117,7 @@ jobs:
         env:
           AGENTFORGE_IMAGE_PREFIX: ${{ steps.names.outputs.prefix }}
           AGENTFORGE_TAG: ${{ github.ref_name }}
+          AGENTFORGE_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
           POSTGRES_PASSWORD: unused-for-building
         run: |
           docker compose build api web
