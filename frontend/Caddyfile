@@ -1,0 +1,31 @@
+# Serves the app and forwards the API. Environment:
+#   SITE_ADDRESS  ":80" for plain HTTP, or a domain name for automatic HTTPS
+#   API_UPSTREAM  where the API listens (default api:8000)
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# The API (its progress stream is server-sent events: no buffering).
+	handle /api/* {
+		reverse_proxy {$API_UPSTREAM} {
+			flush_interval -1
+		}
+	}
+	handle /health* {
+		reverse_proxy {$API_UPSTREAM}
+	}
+
+	# The single-page app: unknown paths get index.html.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -13,8 +13,12 @@ job's readable record, its LLM usage and run time are summed from it, and
 the steps it shows as succeeded are never run again.
 
 The URL comes from ``settings.DATABASE_URL``: SQLite in development,
-Postgres in production (``postgresql+psycopg2://...``). Tables are created on
-first use; schema migrations are not handled yet.
+Postgres in production (``postgresql+psycopg2://...``). In production the
+schema comes from the migrations (``alembic upgrade head``, M17); in
+development and tests the tables are created on first use.
+
+``job_workers`` (M17) holds one heartbeat row per job worker
+(app.jobs.worker), so the API can tell whether anything is running jobs.
 """
 
 from __future__ import annotations
@@ -93,6 +97,17 @@ class JobRow(Base):
     errors = Column(JSON, nullable=False, default=list)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+
+
+class WorkerRow(Base):
+    """A job worker's heartbeat (app.jobs.worker)."""
+
+    __tablename__ = "job_workers"
+
+    name = Column(String(128), primary_key=True)
+    started_at = Column(DateTime(timezone=True), nullable=False, default=_now)
+    last_seen = Column(DateTime(timezone=True), nullable=False, default=_now)
+    running = Column(Integer, nullable=False, default=0)
 
 
 class JobTransitionRow(Base):
@@ -233,6 +248,14 @@ class JobEvent:
     at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class WorkerBeat:
+    name: str
+    started_at: datetime
+    last_seen: datetime
+    running: int
+
+
 @dataclass
 class JobUsage:
     """What a job has used so far, summed over all its runs."""
@@ -266,7 +289,10 @@ class JobStore:
         self._sessions = sessionmaker(bind=self._engine, expire_on_commit=False)
         Base.metadata.create_all(
             self._engine,
-            tables=[JobRow.__table__, JobTransitionRow.__table__, JobEventRow.__table__],
+            tables=[
+                JobRow.__table__, JobTransitionRow.__table__, JobEventRow.__table__,
+                WorkerRow.__table__,
+            ],
         )
         add_missing_columns(self._engine, JobRow.__table__)
 
@@ -360,7 +386,34 @@ class JobStore:
         with self._sessions() as s:
             return int(s.scalar(stmt) or 0)
 
+    def workers(self) -> list[WorkerBeat]:
+        """Every worker that has sent a heartbeat, most recently seen first."""
+        with self._sessions() as s:
+            rows = s.scalars(select(WorkerRow).order_by(WorkerRow.last_seen.desc()))
+            return [
+                WorkerBeat(r.name, _aware(r.started_at), _aware(r.last_seen), r.running)
+                for r in rows
+            ]
+
     # ----------------------------------------------------------------- writes
+    def beat(self, name: str, *, running: int, started_at: datetime) -> None:
+        """Record that worker ``name`` is alive and running ``running`` jobs."""
+        with self._sessions.begin() as s:
+            row = s.get(WorkerRow, name)
+            if row is None:
+                row = WorkerRow(name=name)
+                s.add(row)
+            row.started_at = started_at
+            row.last_seen = _now()
+            row.running = running
+
+    def forget_worker(self, name: str) -> None:
+        """Remove a worker's heartbeat (it stopped cleanly)."""
+        with self._sessions.begin() as s:
+            row = s.get(WorkerRow, name)
+            if row is not None:
+                s.delete(row)
+
     def create(
         self,
         job_id: str,

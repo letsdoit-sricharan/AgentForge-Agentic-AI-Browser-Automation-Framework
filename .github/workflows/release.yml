@@ -1,0 +1,167 @@
+# Release (M17): on a version tag (v1.2.3), test, build the images, run the
+# whole stack in the runner and smoke-test it, publish the images to the
+# GitHub container registry, then (only if a server is configured) deploy
+# and smoke-test the deployed instance.
+#
+# The stack test uses a throwaway database password and no LLM keys, and
+# never starts a task: nothing reaches a ticketing site.
+#
+# Deploying needs, in the repository settings:
+#   repository variable   DEPLOY_HOST (the server's name; without it the
+#                         deploy job is skipped)
+#   environment "production" variables  DEPLOY_USER, DEPLOY_PATH (folder
+#                         with the server's .env), DEPLOY_URL (https://...)
+#   environment "production" secrets    DEPLOY_SSH_KEY (private key for
+#                         DEPLOY_USER), DEPLOY_KNOWN_HOSTS (the server's line
+#                         from ssh-keyscan), SMOKE_TOKEN (a user's access token)
+# The server logs in to ghcr.io once (the images are private). See docs/DEPLOY.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  stack:
+    name: Build and smoke-test the stack
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AGENTFORGE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Throwaway settings
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "ENVIRONMENT=production"
+            echo "SITE_ADDRESS=:80"
+            echo "HTTP_PORT=8080"
+          } > .env
+
+      - name: Build images
+        run: docker compose build
+
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 180
+
+      - name: Create a smoke-test user
+        id: user
+        run: |
+          token=$(docker compose exec -T api python -m app.cli users add smoke | tail -n 1)
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Smoke test
+        env:
+          AGENTFORGE_TOKEN: ${{ steps.user.outputs.token }}
+        run: |
+          python -m pip install --quiet httpx
+          python backend/scripts/smoke_test.py http://localhost:8080 --retry-seconds 90
+
+      - name: Restart the worker, smoke test again
+        env:
+          AGENTFORGE_TOKEN: ${{ steps.user.outputs.token }}
+        run: |
+          docker compose restart worker
+          python backend/scripts/smoke_test.py http://localhost:8080 --retry-seconds 60
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  publish:
+    name: Publish images
+    needs: stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      prefix: ${{ steps.names.outputs.prefix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image names
+        id: names
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentforge" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        env:
+          AGENTFORGE_IMAGE_PREFIX: ${{ steps.names.outputs.prefix }}
+          AGENTFORGE_TAG: ${{ github.ref_name }}
+          POSTGRES_PASSWORD: unused-for-building
+        run: |
+          docker compose build api web
+          docker compose push api web
+
+  deploy:
+    name: Deploy
+    needs: publish
+    if: vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SSH key
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Copy the compose file and start the new version
+        env:
+          TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          PREFIX: ${{ needs.publish.outputs.prefix }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "$TARGET" "mkdir -p '$DEPLOY_PATH/backend' '$DEPLOY_PATH/frontend'"
+          scp -i ~/.ssh/id_deploy docker-compose.yml "$TARGET:$DEPLOY_PATH/docker-compose.yml"
+          ssh -i ~/.ssh/id_deploy "$TARGET" "cd '$DEPLOY_PATH' && \
+            export AGENTFORGE_IMAGE_PREFIX='$PREFIX' AGENTFORGE_TAG='$TAG' && \
+            docker compose pull api worker web && \
+            docker compose up -d --no-build --wait --wait-timeout 180"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Smoke test the deployed instance
+        env:
+          AGENTFORGE_TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: |
+          python -m pip install --quiet httpx
+          python backend/scripts/smoke_test.py "${{ vars.DEPLOY_URL }}" --retry-seconds 120

@@ -170,5 +170,48 @@ def users_new_token(name: str):
     _show_token(name, token)
 
 
+# ---------------------------------------------------------------------------
+# Deployment (M17)
+# ---------------------------------------------------------------------------
+@app.command()
+def migrate(revision: str = typer.Argument("head", help="Revision to upgrade to.")):
+    """Bring the database (DATABASE_URL) up to date with the migrations."""
+    from app.database.migrate import upgrade
+
+    upgrade(revision)
+    typer.echo(f"Database upgraded to {revision}.")
+
+
+@app.command()
+def worker():
+    """Run queued jobs until stopped (JOBS_RUNNER=worker; see app/jobs/worker.py)."""
+    import asyncio
+    import signal
+
+    from app.api.plugin_runtime import execute_job_in_browser
+    from app.core.config import settings
+    from app.core.logger import configure_logging
+    from app.jobs.screenshots import prune_screenshots
+    from app.jobs.store import get_job_store
+    from app.jobs.worker import Worker, WorkerAlreadyRunning
+
+    configure_logging(settings)
+    store = get_job_store()
+    job_worker = Worker(store, execute_job_in_browser, after_job=lambda: prune_screenshots(store))
+
+    async def main() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop.set))
+        await job_worker.run(stop)
+
+    try:
+        asyncio.run(main())
+    except WorkerAlreadyRunning as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from None
+
+
 if __name__ == "__main__":
     app()

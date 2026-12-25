@@ -190,6 +190,9 @@ def resume_interrupted_jobs() -> list[str]:
 
 
 def _start(background_tasks: BackgroundTasks, job_ids: list[str]) -> None:
+    """Run the jobs here, or (JOBS_RUNNER=worker) leave them queued for the worker."""
+    if settings.JOBS_RUNNER == "worker":
+        return
     for job_id in job_ids:
         background_tasks.add_task(_run_task, job_id)
 

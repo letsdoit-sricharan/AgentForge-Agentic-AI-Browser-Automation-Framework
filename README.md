@@ -41,27 +41,30 @@ AI_project/
    cd AI_project
    ```
 
-2. Copy the environment variables:
+2. Copy the settings and set a database password (letters and digits):
    ```bash
    cp .env.example .env
    ```
-   Modify `.env` to include your LLM provider API keys (`LLM_API_KEY` and `LLM_MODEL`, optionally a fallback provider; see `backend/.env.example`).
+   Set `POSTGRES_PASSWORD` in `.env`; optionally add your LLM provider keys
+   (`LLM_API_KEY` and `LLM_MODEL`, optionally a fallback provider).
 
-3. Start all services using Docker Compose:
+3. Start all services:
    ```bash
-   docker-compose up --build
+   docker compose up -d --build --wait
    ```
-   - Frontend is available at `http://localhost:3000`
-   - Backend API is available at `http://localhost:8000`
-   - PostgreSQL Database runs on port `5432`
+   The app is at `http://localhost:8080`. Only that port is published; the
+   API, the job worker and Postgres are reachable only inside the stack.
 
 4. Create a user. Every API request needs one, and the app asks for the token:
    ```bash
-   docker-compose exec backend python -m app.cli users add <name>
+   docker compose exec api python -m app.cli users add <name>
    ```
    The token is printed once; only its hash is stored. Without Docker, run
    `python -m app.cli users add <name>` in `backend/`. See
    [docs/SECURITY.md](docs/SECURITY.md) for tokens, limits and what is never stored.
+
+Deploying to a server (HTTPS, releases from tags, the smoke test, backups):
+[docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Documentation
 

@@ -12,12 +12,15 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.endpoints import tasks
 from app.api.endpoints.auth import auth_router
 from app.auth import CLIENT_HEADER, current_user, get_user_store
 from app.core.config import settings
 from app.core.logger import configure_logging, logger
+from app.jobs.store import get_job_store
+from app.jobs.worker import live_workers
 
 
 @asynccontextmanager
@@ -44,7 +47,8 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     if settings.is_production and settings.DEBUG:
         logger.warning("DEBUG is on in production; set DEBUG=false.")
 
-    if settings.JOBS_RESUME_ON_STARTUP:
+    # With JOBS_RUNNER=worker the job worker resumes jobs on its own start.
+    if settings.JOBS_RUNNER == "api" and settings.JOBS_RESUME_ON_STARTUP:
         tasks.resume_interrupted_jobs()
     tasks.clean_up_screenshots()
 
@@ -132,7 +136,7 @@ async def root() -> dict:
     ),
 )
 async def health() -> dict:
-    """Application health check."""
+    """Application health check (liveness: the process answers)."""
     return {
         "status": "healthy",
         "application": settings.APP_NAME,
@@ -144,3 +148,34 @@ async def health() -> dict:
         "runtime": "healthy",
         "plugins": "healthy"
     }
+
+
+@app.get(
+    "/health/ready",
+    tags=["Meta"],
+    summary="Readiness check",
+    description=(
+        "HTTP 200 when the database answers and (JOBS_RUNNER=worker) a job "
+        "worker has sent a heartbeat recently; 503 otherwise."
+    ),
+)
+def ready() -> JSONResponse:
+    """Readiness: can a submitted task actually run?"""
+    body: dict = {"jobs_runner": settings.JOBS_RUNNER}
+    ok = True
+    workers: list = []
+    try:
+        workers = live_workers(get_job_store(), settings.WORKER_STALE_SECONDS)
+        body["database"] = "ok"
+    except Exception:
+        logger.exception("Readiness check: database unreachable")
+        body["database"] = "unreachable"
+        ok = False
+    if settings.JOBS_RUNNER == "worker":
+        body["worker"] = "ok" if workers else "not running"
+        ok = ok and bool(workers)
+    else:
+        body["worker"] = "not used: jobs run in the API process"
+    body["workers"] = len(workers)
+    body["status"] = "ready" if ok else "not ready"
+    return JSONResponse(body, status_code=200 if ok else 503)

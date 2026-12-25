@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -44,6 +45,24 @@ class Settings(BaseSettings):
     # On startup, re-queue jobs a previous process left RUNNING and resume
     # them from their last checkpoint (they relaunch a browser).
     JOBS_RESUME_ON_STARTUP: bool = True
+    # Where jobs run (M17). "api": inside the API process, as background
+    # tasks (development). "worker": the API only queues them, and the job
+    # worker (``python -m app.cli worker``, app/jobs/worker.py) runs them;
+    # the worker then does the resuming on its own startup.
+    JOBS_RUNNER: Literal["api", "worker"] = "api"
+    # The worker's name in its heartbeat. Give it a fixed one in a container,
+    # so a restarted worker recognises its own last heartbeat (default:
+    # hostname-pid).
+    WORKER_NAME: str = ""
+    # Jobs one worker runs at once (each has its own browser).
+    WORKER_CONCURRENCY: int = 2
+    # Seconds between looks for queued jobs, and between heartbeats.
+    WORKER_POLL_SECONDS: float = 1.0
+    # On stop, seconds the worker lets running jobs finish; jobs still
+    # running then are left for the next start to resume from their checkpoint.
+    WORKER_SHUTDOWN_GRACE_SECONDS: float = 20.0
+    # A worker not heard from in this many seconds counts as down (/health/ready).
+    WORKER_STALE_SECONDS: float = 30.0
 
     # -----------------------------------------------------------------------
     # Sign-in and rate limits (M16, app/auth). Every /api route needs a

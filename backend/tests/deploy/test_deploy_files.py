@@ -1,0 +1,134 @@
+"""M17: the deployment files say what docs/DEPLOY.md promises.
+
+Docker is not needed to run these: they read docker-compose.yml, the
+Dockerfiles, the Caddyfile and the workflows. CI's release workflow builds
+and runs the real stack.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+import yaml
+
+from app.core.config import BASE_DIR, Settings, settings
+
+ROOT = BASE_DIR.parent
+COMPOSE_VARS = {"POSTGRES_PASSWORD", "SITE_ADDRESS", "HTTP_PORT", "HTTPS_PORT"}
+
+
+@pytest.fixture(scope="module")
+def compose() -> dict:
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+def workflow(name: str) -> dict:
+    data = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+    data["on"] = data.pop(True, data.get("on"))  # YAML 1.1 reads "on" as true
+    return data
+
+
+def test_services(compose):
+    assert set(compose["services"]) == {"db", "api", "worker", "web"}
+
+
+def test_only_the_web_container_is_published(compose):
+    published = {name for name, s in compose["services"].items() if s.get("ports")}
+    assert published == {"web"}
+
+
+def test_no_password_is_written_in_the_compose_file(compose):
+    text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "${POSTGRES_PASSWORD:?" in text  # compose refuses to start without one
+    db_env = compose["services"]["db"]["environment"]
+    assert db_env["POSTGRES_PASSWORD"].startswith("${POSTGRES_PASSWORD:?")
+    for name in ("api", "worker"):
+        url = compose["services"][name]["environment"]["DATABASE_URL"]
+        assert ":${POSTGRES_PASSWORD:?" in url and url.startswith("postgresql+psycopg2://")
+
+
+def test_api_queues_and_the_worker_runs(compose):
+    api, worker = compose["services"]["api"], compose["services"]["worker"]
+    assert api["environment"]["JOBS_RUNNER"] == worker["environment"]["JOBS_RUNNER"] == "worker"
+    assert worker["command"] == ["python", "-m", "app.cli", "worker"]
+    assert worker["environment"]["WORKER_NAME"]  # fixed, so a restart is not "another worker"
+    assert api["image"] == worker["image"]
+
+
+def test_the_worker_gets_time_to_stop(compose):
+    grace = compose["services"]["worker"]["stop_grace_period"]
+    assert int(grace.rstrip("s")) > settings.WORKER_SHUTDOWN_GRACE_SECONDS
+
+
+def test_api_and_worker_share_the_screenshots(compose):
+    default = Settings.model_fields["JOB_SCREENSHOTS_DIR"].default  # tests use a temp folder
+    target = "/app/" + default.relative_to(BASE_DIR).as_posix()
+    for name in ("api", "worker"):
+        assert f"screenshots:{target}" in compose["services"][name]["volumes"]
+
+
+def test_startup_order_waits_for_health(compose):
+    services = compose["services"]
+    assert services["api"]["depends_on"]["db"]["condition"] == "service_healthy"
+    assert services["worker"]["depends_on"]["api"]["condition"] == "service_healthy"
+    assert "healthcheck" in services["db"]
+
+
+def test_backend_image():
+    text = (ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM mcr\.microsoft\.com/playwright/python:v\$\{PLAYWRIGHT_VERSION\}-noble$", text, re.M)
+    assert '"playwright==${PLAYWRIGHT_VERSION}"' in text  # the browsers match the package
+    assert re.search(r"^USER pwuser$", text, re.M)
+    assert "HEALTHCHECK" in text
+    assert "app.cli migrate &&" in text
+
+
+@pytest.mark.parametrize("pattern", [".env", ".venv/", "*.db", "artifacts/", "tests/"])
+def test_backend_image_leaves_out(pattern):
+    lines = (ROOT / "backend" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert pattern in lines
+
+
+def test_web_image_leaves_out_secrets_and_modules():
+    lines = (ROOT / "frontend" / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert {".env", "node_modules/"} <= set(lines)
+
+
+def test_caddy_streams_the_api_and_sets_headers():
+    text = (ROOT / "frontend" / "Caddyfile").read_text(encoding="utf-8")
+    api = text[text.index("handle /api/*"):]
+    assert "flush_interval -1" in api[: api.index("}\n\t}")]
+    for header in ("X-Content-Type-Options nosniff", "X-Frame-Options DENY", "Referrer-Policy no-referrer"):
+        assert header in text
+    assert "try_files {path} /index.html" in text
+
+
+def test_env_example_names_only_real_settings():
+    keys = re.findall(r"^([A-Z][A-Z0-9_]*)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M)
+    unknown = set(keys) - set(Settings.model_fields) - COMPOSE_VARS
+    assert unknown == set()
+    assert re.search(r"^POSTGRES_PASSWORD=$", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M)
+
+
+def test_ci_runs_on_branches_and_when_called():
+    ci = workflow("ci.yml")
+    assert ci["on"]["push"] == {"branches": ["**"]}
+    assert "workflow_call" in ci["on"]
+
+
+def test_release_workflow():
+    rel = workflow("release.yml")
+    assert rel["on"] == {"push": {"tags": ["v*"]}}
+    jobs = rel["jobs"]
+    assert jobs["test"]["uses"] == "./.github/workflows/ci.yml"
+    assert jobs["stack"]["needs"] == "test"
+    assert jobs["publish"]["needs"] == "stack"
+    assert jobs["deploy"]["needs"] == "publish"
+    assert jobs["deploy"]["if"] == "vars.DEPLOY_HOST != ''"
+    assert rel["permissions"] == {"contents": "read"}
+    assert jobs["publish"]["permissions"]["packages"] == "write"
+    text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "StrictHostKeyChecking" not in text  # the host key is pinned
+    assert '::add-mask::$token' in text
+    assert "--task" not in text  # no release step opens a ticketing site

@@ -1,24 +1,21 @@
-# Stage 1: Install dependencies
-FROM node:18-alpine AS deps
-WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install
+# AgentForge web image (M17): the built React app, served by Caddy, which
+# also forwards /api and /health to the API container.
+#
+# SITE_ADDRESS decides how it is served (see Caddyfile):
+#   ":80"                    plain HTTP (local use; browsers allow the
+#                            sign-in cookie on http://localhost only)
+#   "agentforge.example.com" HTTPS, with a certificate Caddy obtains itself
 
-# Stage 2: Build the application
-FROM node:18-alpine AS builder
+FROM node:22-alpine AS build
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED 1
+RUN npm run build
 
-# Stage 3: Runner
-FROM node:18-alpine AS runner
-WORKDIR /app
-ENV NODE_ENV production
-ENV PORT 3000
-ENV HOSTNAME "0.0.0.0"
-
-COPY --from=builder /app ./
-
-EXPOSE 3000
-CMD ["npm", "run", "dev"]
+FROM caddy:2-alpine
+COPY Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /app/dist /srv
+ENV SITE_ADDRESS=":80" \
+    API_UPSTREAM="api:8000"
+EXPOSE 80 443

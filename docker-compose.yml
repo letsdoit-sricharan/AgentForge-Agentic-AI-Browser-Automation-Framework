@@ -1,56 +1,90 @@
-version: '3.8'
+# AgentForge: the whole stack (M17). See docs/DEPLOY.md.
+#
+#   cp .env.example .env     # then set POSTGRES_PASSWORD (and LLM keys)
+#   docker compose up -d --build
+#   docker compose exec api python -m app.cli users add <name>
+#
+# Services: db (Postgres), api (migrates, then serves /api), worker (runs
+# the jobs, with headless Chromium), web (the app; forwards /api to api).
+# Only web is reachable from outside. Redis is not needed: the jobs table
+# is the queue (backend/app/jobs/worker.py).
+
+x-backend: &backend
+  image: ${AGENTFORGE_IMAGE_PREFIX:-agentforge}-backend:${AGENTFORGE_TAG:-local}
+  build:
+    context: ./backend
+  restart: unless-stopped
+  env_file:
+    - path: ./.env
+      required: false
+  environment: &backend-env
+    ENVIRONMENT: ${ENVIRONMENT:-production}
+    DATABASE_URL: postgresql+psycopg2://agentforge:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/agentforge
+    JOBS_RUNNER: worker
+    HEADLESS: "true"
+    LOG_TO_FILE: "false"
+  volumes:
+    - screenshots:/app/artifacts/jobs
+  depends_on:
+    db:
+      condition: service_healthy
 
 services:
   db:
-    image: postgres:15-alpine
-    container_name: agentforge_db
-    restart: always
+    image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: agentforge
       POSTGRES_DB: agentforge
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    networks:
-      - agentforge_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentforge -d agentforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: agentforge_backend
-    restart: always
-    ports:
-      - "8000:8000"
+  api:
+    <<: *backend
+    # Runs the migrations, then serves the API (backend/Dockerfile CMD).
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.cli", "worker"]
     environment:
-      - DATABASE_URL=postgresql+psycopg2://postgres:postgres@db:5432/agentforge
-      - ENV=development
-      - LOG_LEVEL=INFO
+      <<: *backend-env
+      # A fixed name, so a restarted worker knows its own last heartbeat.
+      WORKER_NAME: agentforge-worker
+    # Running jobs get this long to finish on stop; the rest resume on start.
+    stop_grace_period: 30s
+    # Chromium needs more shared memory than Docker's 64 MB default.
+    shm_size: 1gb
+    healthcheck:
+      disable: true
     depends_on:
-      - db
-    networks:
-      - agentforge_network
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy  # the API has run the migrations
 
-  frontend:
+  web:
+    image: ${AGENTFORGE_IMAGE_PREFIX:-agentforge}-web:${AGENTFORGE_TAG:-local}
     build:
       context: ./frontend
-      dockerfile: Dockerfile
-    container_name: agentforge_frontend
-    restart: always
-    ports:
-      - "3000:3000"
+    restart: unless-stopped
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - caddy_data:/data
     depends_on:
-      - backend
-    networks:
-      - agentforge_network
+      api:
+        condition: service_healthy
 
 volumes:
   postgres_data:
-
-networks:
-  agentforge_network:
-    driver: bridge
+  screenshots:
+  caddy_data:
