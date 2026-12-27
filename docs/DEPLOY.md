@@ -42,25 +42,48 @@ Open http://localhost:8080 and sign in with the token.
 
 ## Deploying to a server
 
-**One-time setup on the server** (any Linux VM with Docker and the compose plugin):
-1. Point a DNS name at the server. Open ports 80 and 443.
-2. Create a folder, for example `/srv/agentforge`, holding a `.env` built from `.env.example`. Set:
-   - `POSTGRES_PASSWORD`
-   - `SITE_ADDRESS=<the DNS name>`
-   - `HTTP_PORT=80`
-   - `HTTPS_PORT=443`
-   - the LLM keys, if you use them
+Set the server up once by hand, then every tag deploys to it. The server is started by hand first because the deploy job ends with a smoke test, and that test needs the token of a user that only exists once the stack is running.
 
-   Caddy obtains the certificate itself.
-3. Let Docker pull the private images: run `docker login ghcr.io` with a GitHub token that has `read:packages`.
+**What you need**
+- A Linux VM, **x86_64** (the images are built for amd64 only, so ARM machines such as Oracle's free Ampere won't run them), with **2 GB of memory or more** (4 GB is comfortable). Ubuntu 24.04 is what the setup script expects.
+- A DNS name pointing at it. A free option that needs no account: the server's IP through sslip.io, e.g. `203-0-113-7.sslip.io`. Caddy gets a Let's Encrypt certificate for it.
+- Ports 22, 80 and 443 open in the cloud provider's firewall.
 
-**One-time setup on GitHub** (Settings → Secrets and variables → Actions):
-- **Repository variable** `DEPLOY_HOST`: the server's name. Without it, releases skip the deploy job.
+**1. Make a deploy key** on your own machine. It is used only by the deploy job:
+
+```bash
+ssh-keygen -t ed25519 -f agentforge_deploy -N "" -C agentforge-deploy
+```
+
+**2. Run the setup script on the server.** Copy it, the compose file and the public key across, then run it as root:
+
+```bash
+scp deploy/setup_server.sh docker-compose.yml agentforge_deploy.pub root@<server>:
+ssh root@<server> "bash setup_server.sh --domain <dns name> --ssh-key agentforge_deploy.pub"
+```
+
+`deploy/setup_server.sh`:
+- refuses a non-x86_64 server and warns below 2 GB of memory or when the name does not resolve yet
+- installs Docker if it is missing
+- creates the user `deploy` (in the `docker` group) and installs the public key for it
+- creates `/srv/agentforge` and writes its `.env` (mode 600) with a generated `POSTGRES_PASSWORD`, `SITE_ADDRESS=<dns name>`, ports 80/443 and `ENVIRONMENT=production`
+- pulls the published images (default tag `v0.17.0-rc2`; `--tag` picks another) and starts the stack
+- creates the user `smoke` and prints its token once
+- prints the GitHub values below, including the server's host keys for `DEPLOY_KNOWN_HOSTS`
+
+Running it again keeps the existing user, key, `.env` and smoke user. `--help` lists the options. If the pull fails because the GitHub packages are private, sign in once as the deploy user with a token that has `read:packages` (`sudo -u deploy -H docker login ghcr.io -u <GitHub user>`) and run the script again.
+
+The script never asks for LLM keys. To use the free hosted LLMs, uncomment the `LLM_` lines in `/srv/agentforge/.env` on the server and fill them in. They are picked up at the next deploy.
+
+**3. Check it** by opening `https://<dns name>`. Create your own user with `cd /srv/agentforge && docker compose exec api python -m app.cli users add <name>`.
+
+**4. One-time setup on GitHub** (Settings → Secrets and variables → Actions). The script prints these values:
+- **Repository variable** `DEPLOY_HOST`: the DNS name. Without it, releases skip the deploy job.
 - **Environment `production`:**
-  - variables `DEPLOY_USER`, `DEPLOY_PATH` (e.g. `/srv/agentforge`) and `DEPLOY_URL` (e.g. `https://agentforge.example.com`)
-  - secret `DEPLOY_SSH_KEY`: a key that only this deploy uses
-  - secret `DEPLOY_KNOWN_HOSTS`: the output of `ssh-keyscan <server>`, so the host key is pinned
-  - secret `SMOKE_TOKEN`: create the user on the server after the first deploy with `docker compose exec api python -m app.cli users add smoke`
+  - variables `DEPLOY_USER` (`deploy`), `DEPLOY_PATH` (`/srv/agentforge`) and `DEPLOY_URL` (`https://<dns name>`)
+  - secret `DEPLOY_SSH_KEY`: the contents of the private key file `agentforge_deploy` (not the `.pub`)
+  - secret `DEPLOY_KNOWN_HOSTS`: the host-key lines the script printed, so the host key is pinned
+  - secret `SMOKE_TOKEN`: the smoke user's token
 
 **Releasing:** push a tag, for example `git tag v1.0.0 && git push origin v1.0.0`. The workflow `.github/workflows/release.yml` then:
 1. runs the full CI
@@ -104,6 +127,6 @@ The token is read from the environment and never printed.
 
 ## Not verified yet
 
-- The images have not been built on the development machine, which has no Docker. The first tagged release is their first build, and `tests/deploy/test_deploy_files.py` only reads the files.
-- No server is configured, so the deploy job hasn't run.
+- The images are built and run only in GitHub's runner (release `v0.17.0-rc2` passed the stack smoke test and published them). The development machine has no Docker, and `tests/deploy/test_deploy_files.py` only reads the files.
+- No server is configured, so the deploy job hasn't run. `deploy/setup_server.sh` has only been checked for syntax and argument handling; it hasn't run on a real server yet.
 - No Content-Security-Policy header yet: it needs checking in a real browser against the built app.

@@ -142,3 +142,77 @@ def test_release_workflow():
     assert "StrictHostKeyChecking" not in text  # the host key is pinned
     assert '::add-mask::$token' in text
     assert "--task" not in text  # no release step opens a ticketing site
+
+
+# --- deploy/setup_server.sh: one-time server setup --------------------------
+
+SETUP = ROOT / "deploy" / "setup_server.sh"
+needs_posix_bash = pytest.mark.skipif(
+    __import__("os").name == "nt", reason="bash on Windows may be WSL's; CI runs these on Linux"
+)
+
+
+def setup_text() -> str:
+    return SETUP.read_text(encoding="utf-8")
+
+
+def test_setup_script_has_lf_line_endings():
+    assert b"\r\n" not in SETUP.read_bytes()
+    assert re.search(r"^\*\.sh\s+text\s+eol=lf$", (ROOT / ".gitattributes").read_text(), re.M)
+
+
+def test_setup_script_writes_only_real_settings():
+    env = re.search(r'cat > "\$env_file" <<EOF\n(.*?)\nEOF', setup_text(), re.S).group(1)
+    keys = re.findall(r"^#? ?([A-Z][A-Z0-9_]*)=", env, re.M)
+    assert set(keys) - set(Settings.model_fields) - COMPOSE_VARS == set()
+    live = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", env, re.M))
+    assert live["POSTGRES_PASSWORD"] == "$password"  # generated, never a fixed value
+    assert live["SITE_ADDRESS"] == "$DOMAIN"
+    assert (live["HTTP_PORT"], live["HTTPS_PORT"]) == ("80", "443")
+    assert not any(k.startswith("LLM_") for k in live)  # keys are added on the server by hand
+
+
+def test_setup_script_keeps_the_env_private():
+    text = setup_text()
+    assert "umask 077" in text and 'chmod 600 "$env_file"' in text
+    assert "Keeping the existing .env." in text  # a re-run never replaces the password
+
+
+def test_setup_script_matches_the_deploy_job():
+    text = setup_text()
+    rel = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert 'PREFIX="ghcr.io/${OWNER,,}/agentforge"' in text
+    assert "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentforge" in rel  # the same name the release pushes
+    for flag in ("--no-build", "--wait"):
+        assert flag in text
+    # The deploy job writes into these; the script creates them for the deploy user.
+    assert '"$DEPLOY_PATH/backend" "$DEPLOY_PATH/frontend"' in text
+    assert "users add" in text and "--task" not in text
+
+
+@needs_posix_bash
+def test_setup_script_parses():
+    import subprocess
+
+    assert subprocess.run(["bash", "-n", str(SETUP)]).returncode == 0
+
+
+@needs_posix_bash
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ([], "--domain is required"),
+        (["--domain", "not a name"], "not a DNS name"),
+        (["--domain", "localhost"], "not a DNS name"),
+        (["--domain", "a.example.com", "--tag", "x;rm"], "not an image tag"),
+        (["--domain", "a.example.com", "--repo", "noslash"], "OWNER/NAME"),
+        (["--domain", "a.example.com", "--path", "relative"], "must be absolute"),
+        (["--domain", "a.example.com", "--bogus"], "unknown option"),
+    ],
+)
+def test_setup_script_rejects_bad_arguments_before_changing_anything(args, message):
+    import subprocess
+
+    out = subprocess.run(["bash", str(SETUP), *args], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 1
+    assert message in out.stderr
