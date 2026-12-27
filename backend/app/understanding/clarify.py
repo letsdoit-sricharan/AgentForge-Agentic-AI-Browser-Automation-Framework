@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.understanding.slots import MAX_TICKETS, REQUIRED_SLOTS, Choice, TaskDraft
 
 # Optional slots are only asked about when what the user said was ambiguous.
-_OPTIONAL_ORDER = ("preferred_time", "earliest_time", "latest_time", "max_price", "preferred_theatre")
+_OPTIONAL_ORDER = ("preferred_time", "earliest_time", "latest_time", "max_price", "preferred_theatre", "language")
 
 
 class Question(BaseModel):
@@ -52,6 +52,7 @@ def _ambiguous_text(slot: str, choices: list[Choice]) -> str:
         "latest_time": f"Shows starting before which time: {options}?",
         "max_price": f"What is the most you want to pay per ticket: {options}?",
         "preferred_theatre": f"Which theatre do you mean: {options}?",
+        "language": f"Which language: {options}?",
     }.get(slot, f"Which {slot.replace('_', ' ')} do you mean: {options}?")
 
 

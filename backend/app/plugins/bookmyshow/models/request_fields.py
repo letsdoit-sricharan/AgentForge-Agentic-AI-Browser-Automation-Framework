@@ -47,6 +47,14 @@ class RequestFields(BaseModel):
     theatre_hardness: Optional[Literal["hard", "soft"]] = Field(
         None, description="'soft' when the theatre is only a preference ('prefer PVR'); default hard."
     )
+    language: Optional[str] = Field(
+        None, max_length=30, description="Language to watch it in, e.g. 'Hindi' (M18)."
+    )
+    language_hardness: Optional[Literal["hard", "soft"]] = Field(
+        None,
+        description="'soft' when the language is only a preference: another is used when it is not offered. "
+        "Default hard: explore stops and says which languages are offered.",
+    )
 
     @field_validator("earliest_time", "latest_time")
     @classmethod
@@ -90,4 +98,6 @@ def booking_request_from_fields(booking_input: RequestFields) -> BookingRequest:
         max_price=booking_input.max_price,
         time_hardness=booking_input.time_hardness,
         theatre_hardness=booking_input.theatre_hardness,
+        language=booking_input.language,
+        language_hardness=booking_input.language_hardness,
     )

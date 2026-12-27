@@ -63,6 +63,10 @@ AI_project/
    `python -m app.cli users add <name>` in `backend/`. See
    [docs/SECURITY.md](docs/SECURITY.md) for tokens, limits and what is never stored.
 
+Saved preferences (M18): under **Preferences** in the app, or in the chat ("remember my city is
+Chennai", "from now on I like the back rows", "forget my budget"). A request uses them only for
+what it leaves out; a saved theatre or language only puts those shows first.
+
 Deploying to a server (HTTPS, releases from tags, the smoke test, backups):
 [docs/DEPLOY.md](docs/DEPLOY.md).
 

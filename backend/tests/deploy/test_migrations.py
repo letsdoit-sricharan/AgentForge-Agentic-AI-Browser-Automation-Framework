@@ -12,18 +12,21 @@ from sqlalchemy import create_engine, inspect, text
 import app.auth.store  # noqa: F401  (every model registered on Base)
 import app.conversation.store  # noqa: F401
 import app.jobs.store  # noqa: F401
+import app.preferences.store  # noqa: F401
 import app.recovery.fix_store  # noqa: F401
 from app.auth.store import UserStore
 from app.conversation.store import TaskStore
 from app.database.migrate import downgrade, upgrade
 from app.database.models import Base
 from app.jobs.store import JobStore
+from app.preferences import PreferenceStore
 from app.recovery.fix_store import FixStore
 
 TABLES = {
     "agent_sessions", "conversation_tasks", "job_events", "job_transitions", "job_workers",
-    "jobs", "recovery_fixes", "users",
+    "jobs", "recovery_fixes", "user_preferences", "users",
 }
+HEAD = "0002"
 
 
 @pytest.fixture
@@ -65,7 +68,7 @@ def test_upgrade_of_an_empty_database_matches_the_models(url):
     upgrade(url=url)
     assert tables(url) == TABLES
     assert differences(url) == []
-    assert revision(url) == "0001"
+    assert revision(url) == HEAD
 
 
 def test_upgrade_twice_changes_nothing(url):
@@ -96,7 +99,7 @@ def test_adopts_a_database_the_stores_created(url):
 
     upgrade(url=url)
     assert differences(url) == []
-    assert revision(url) == "0001"
+    assert revision(url) == HEAD
     assert JobStore(url).require("j1").owner == "u1"
     assert UserStore(url).by_name("asha") is not None
 
@@ -139,7 +142,7 @@ def test_migration_reads_the_url_from_settings(monkeypatch, url):
 
     monkeypatch.setattr(settings, "DATABASE_URL", url)
     upgrade()
-    assert revision(url) == "0001"
+    assert revision(url) == HEAD
 
 
 def test_cli_migrate(monkeypatch, url):
@@ -152,8 +155,28 @@ def test_cli_migrate(monkeypatch, url):
     result = CliRunner().invoke(cli, ["migrate"])
     assert result.exit_code == 0, result.output
     assert "upgraded to head" in result.output
-    assert revision(url) == "0001"
+    assert revision(url) == HEAD
     engine = create_engine(url)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM jobs")).scalar() == 0
     engine.dispose()
+
+
+def test_a_m17_database_gains_the_preferences_table(url):
+    upgrade("0001", url=url)
+    assert "user_preferences" not in tables(url)
+    upgrade(url=url)
+    assert revision(url) == HEAD
+    assert "user_preferences" in tables(url)
+    assert differences(url) == []
+    store = PreferenceStore(url)
+    store.put("u1", "bookmyshow", {"city": "Chennai"})
+    assert store.get("u1", "bookmyshow") == {"city": "Chennai"}
+    store.dispose()
+
+
+def test_downgrade_to_m17_drops_only_the_preferences_table(url):
+    upgrade(url=url)
+    downgrade("0001", url=url)
+    assert revision(url) == "0001"
+    assert tables(url) == TABLES - {"user_preferences"}

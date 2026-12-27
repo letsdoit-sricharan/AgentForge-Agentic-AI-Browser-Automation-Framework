@@ -104,7 +104,9 @@ export const OptionCards: React.FC<OptionCardsProps> = ({ options, ticketCount, 
             <header className="option-head">
               <div>
                 <h3>{title}</h3>
-                <div className="muted">{[o.time, o.date].filter(Boolean).join(' · ')}</div>
+                <div className="muted">
+                  {[o.time, o.date, [o.language, o.format].filter(Boolean).join(' ')].filter(Boolean).join(' · ')}
+                </div>
               </div>
               <div className="option-tags">
                 {price && <span className="tag">{price}</span>}

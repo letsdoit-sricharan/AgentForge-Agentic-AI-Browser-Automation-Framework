@@ -55,7 +55,15 @@ class ExploreWorkflow(BookingWorkflow):
         return None
 
     def _extra_data(self, context: WorkflowContext) -> dict:
-        return {"options": list(context.state.get(OPTIONS_KEY) or [])}
+        return {
+            "options": list(context.state.get(OPTIONS_KEY) or []),
+            # Which language the shows are in, what else was offered, and a
+            # note when it is not the one asked for (M18).
+            "language": context.state.get("show_language"),
+            # Things the user should know about these options; the
+            # conversation adds them to its reply.
+            "notes": [note] if (note := (context.state.get("show_language") or {}).get("note")) else [],
+        }
 
 
 class CommitWorkflow(BookingWorkflow):

@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.endpoints import tasks
+from app.api.endpoints import preferences, tasks
 from app.api.endpoints.auth import auth_router
 from app.auth import CLIENT_HEADER, current_user, get_user_store
 from app.core.config import settings
@@ -110,6 +110,7 @@ app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"], dependencies=signed_in)
 app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"], dependencies=signed_in)
 app.include_router(tasks.metrics_router, prefix="/api/metrics", tags=["Platform"], dependencies=signed_in)
+app.include_router(preferences.preferences_router, prefix="/api/preferences", tags=["Preferences"], dependencies=signed_in)
 
 # ---------------------------------------------------------------------------
 # Root & health endpoints

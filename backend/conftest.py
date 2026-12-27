@@ -174,3 +174,15 @@ def task_store():
     yield store
     set_task_store(None)
     store.dispose()
+
+
+@pytest.fixture(autouse=True)
+def preference_store():
+    """Every test gets its own empty preference store (M18), never agentforge.db."""
+    from app.preferences import PreferenceStore, set_preference_store
+
+    store = PreferenceStore("sqlite://")
+    set_preference_store(store)
+    yield store
+    set_preference_store(None)
+    store.dispose()

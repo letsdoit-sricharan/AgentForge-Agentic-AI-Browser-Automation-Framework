@@ -58,3 +58,9 @@ class BookingRequest:
     latest_time: str | None = None
 
     max_price: float | None = None
+
+    # The language to choose in the "language and format" popup (M18);
+    # "soft": take another one when it is not offered.
+    language: str | None = None
+
+    language_hardness: str | None = None

@@ -49,11 +49,13 @@ class StubExecutor:
         explore_question: str | None = None,
         explore_error: str | None = None,
         commit_question: str | None = None,
+        notes: list[str] | None = None,
     ) -> None:
         self.options = OPTIONS if options is None else options
         self.explore_question = explore_question
         self.explore_error = explore_error
         self.commit_question = commit_question
+        self.notes = notes
         self.calls: list[tuple[str, str, bool]] = []  # (job id, workflow, approved)
         self.inputs: dict[str, dict[str, Any]] = {}
         self.booked: list[str] = []
@@ -69,6 +71,8 @@ class StubExecutor:
                 return ExecutionOutcome(success=False, output={"message": self.explore_error},
                                         errors=[self.explore_error])
             data = {"options": self.options, "answers": answers}
+            if self.notes is not None:
+                data["notes"] = self.notes
             return ExecutionOutcome(success=True, output={"success": True, "message": "explored", "data": data})
         if job.workflow == "commit_workflow":
             if self.commit_question and "choose_seats" not in answers:

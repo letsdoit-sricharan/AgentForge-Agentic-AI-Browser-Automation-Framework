@@ -10,7 +10,8 @@ Pages:
     /explore/home/<city>                       city home with the search modal
     /movies/<city>/<slug>/<code>               movie details + Book tickets
     /buytickets/<slug>-<city>/movie-<city>-<code>-MT/<yyyymmdd>
-                                               dates, theatres, showtimes
+                                               dates, theatres, showtimes (each
+                                               language version has its own code)
     /seat-layout/<code>/<session>              ticket count + seat canvas
     /api/seat-layout/<session>.json            seat data the canvas loads
 
@@ -75,12 +76,14 @@ def _day_label(day: date) -> str:
     return day.strftime("%a %d %b").upper()
 
 
-def buytickets_path(movie: data.Movie, city: str, day: date) -> str:
-    return f"/buytickets/{movie.slug}-{city}/movie-{city}-{movie.code}-MT/{data.ymd(day)}"
+def buytickets_path(movie: data.Movie, city: str, day: date, language: str | None = None) -> str:
+    code = data.language_code(movie, language or movie.languages[0])
+    return f"/buytickets/{movie.slug}-{city}/movie-{city}-{code}-MT/{data.ymd(day)}"
 
 
-def seat_layout_path(movie: data.Movie, session: str) -> str:
-    return f"/seat-layout/{movie.code}/{session}"
+def seat_layout_path(movie: data.Movie, session: str, language: str | None = None) -> str:
+    code = data.language_code(movie, language or movie.languages[0])
+    return f"/seat-layout/{code}/{session}"
 
 
 def _page(title: str, page: str, body: str, page_data: dict | None = None) -> str:
@@ -210,16 +213,16 @@ class FixtureSite:
             if m.group(1) in data.CITIES and movie and movie.slug == m.group(2):
                 return 200, html_type, self.movie(m.group(1), movie)
         elif m := _BUY_RE.match(path):
-            movie = data.movie_by_code(m.group(3))
+            version = data.movie_version(m.group(3))
             city = m.group(2)
             day = data.parse_ymd(m.group(4))
             if (
-                movie
+                version
                 and city in data.CITIES
-                and m.group(1) == f"{movie.slug}-{city}"
+                and m.group(1) == f"{version[0].slug}-{city}"
                 and day in data.show_days(self.today)
             ):
-                return 200, html_type, self.buytickets(city, movie, day)
+                return 200, html_type, self.buytickets(city, version[0], day, version[1])
         elif m := _SEAT_RE.match(path):
             movie = data.movie_by_code(m.group(1))
             parsed = data.parse_session(m.group(2))
@@ -283,7 +286,14 @@ class FixtureSite:
         )
 
     def movie(self, city: str, movie: data.Movie) -> str:
-        book_href = buytickets_path(movie, city, self.today)
+        formats = []
+        for index, language in enumerate(movie.languages):
+            href = _e(buytickets_path(movie, city, self.today, language))
+            formats.append(f"    <p>{_e(language)}</p>")
+            formats.append(f'    <a class="format" href="{href}">2D</a>')
+            if index == 0:
+                formats.append(f'    <a class="format" href="{href}">IMAX 2D</a>')
+        format_links = "\n".join(formats)
         needs_rating_check = movie.rating != "U"
         body = f"""{_header(city)}
 <main class="movie">
@@ -299,9 +309,7 @@ class FixtureSite:
 </div>
 <div class="overlay" id="format-sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-label="Select language and format">
-    <p>English</p>
-    <a class="format" href="{_e(book_href)}">2D</a>
-    <a class="format" href="{_e(book_href)}">IMAX 2D</a>
+{format_links}
   </div>
 </div>"""
         return _page(
@@ -311,7 +319,9 @@ class FixtureSite:
             {"ratingCheck": needs_rating_check},
         )
 
-    def buytickets(self, city: str, movie: data.Movie, day: date) -> str:
+    def buytickets(self, city: str, movie: data.Movie, day: date, language: str | None = None) -> str:
+        language = language or movie.languages[0]
+        code = data.language_code(movie, language)
         days = data.show_days(self.today)
         strip = "\n".join(
             f'<div class="date" id="{data.ymd(d)}" role="button" tabindex="0" '
@@ -319,18 +329,22 @@ class FixtureSite:
             for d in days
         )
         page_data = {
-            "movie": {"code": movie.code, "title": movie.title},
+            "movie": {"code": code, "title": movie.title},
             "selectedDate": data.ymd(day),
-            "basePath": f"/buytickets/{movie.slug}-{city}/movie-{city}-{movie.code}-MT/",
-            "seatPath": f"/seat-layout/{movie.code}/",
+            "basePath": f"/buytickets/{movie.slug}-{city}/movie-{city}-{code}-MT/",
+            "seatPath": f"/seat-layout/{code}/",
             "dates": {
-                data.ymd(d): {"iso": d.isoformat(), "label": _day_label(d), "venues": data.schedule(self.today, d)}
+                data.ymd(d): {
+                    "iso": d.isoformat(), "label": _day_label(d),
+                    "venues": data.schedule(self.today, d, language),
+                }
                 for d in days
             },
         }
         body = f"""{_header(city)}
 <main class="listing">
   <h1 id="movie-title">{_e(movie.title)}</h1>
+  <p id="show-language">{_e(language)} · 2D</p>
   <div class="date-strip">{strip}</div>
   <div id="venues"></div>
 </main>"""

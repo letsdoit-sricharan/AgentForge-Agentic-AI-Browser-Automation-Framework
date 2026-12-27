@@ -66,6 +66,8 @@ def _fill_gaps(primary: TaskDraft, extra: TaskDraft) -> TaskDraft:
         data["time_hardness"] = None
     if data["preferred_theatre"] is None:
         data["theatre_hardness"] = None
+    if data["language"] is None and "language" not in data["ambiguous"]:
+        data["language_hardness"] = None
     return TaskDraft.model_validate(data)
 
 
@@ -112,10 +114,13 @@ class Understander:
         draft: Optional[TaskDraft] = None,
         expecting: Optional[str] = None,
         today: Optional[date] = None,
+        profile: Optional[dict[str, object]] = None,
     ) -> Understanding:
         """
         Merge ``message`` into ``draft``. ``expecting`` is the slot of the
         question the message answers (from the previous ``Understanding``).
+        ``profile``: the user's saved preferences (M18); they fill the
+        profile slots the conversation left empty (``TaskDraft.with_profile``).
         """
         today = today or date.today()
         draft = draft or TaskDraft()
@@ -146,6 +151,8 @@ class Understander:
             new = new.model_copy(update={"time_hardness": "soft"})
 
         merged = draft.merge(new)
+        if profile:
+            merged = merged.with_profile(profile)
         question = next_question(merged)
         return Understanding(
             status="complete" if question is None else "needs_input",

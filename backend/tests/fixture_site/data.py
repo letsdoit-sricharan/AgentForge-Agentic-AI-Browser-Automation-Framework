@@ -29,10 +29,17 @@ class Movie:
     rating: str
     genres: str
     runtime: str
+    # Languages it is shown in, in the order the format popup lists them.
+    # The first one uses ``code``; each other one has its own event code (as
+    # on the real site), see ``language_code``.
+    languages: tuple[str, ...] = ("English",)
 
 
 MOVIES: tuple[Movie, ...] = (
-    Movie("ET00001", "starfall-part-two", "Starfall: Part Two", "UA13+", "Action, Sci-Fi", "2h 46m"),
+    Movie(
+        "ET00001", "starfall-part-two", "Starfall: Part Two", "UA13+", "Action, Sci-Fi", "2h 46m",
+        ("English", "Hindi", "Tamil"),
+    ),
     Movie("ET00002", "the-lost-orbit", "The Lost Orbit", "UA7+", "Drama, Sci-Fi", "2h 12m"),
     Movie("ET00003", "monsoon-express", "Monsoon Express", "U", "Comedy, Family", "2h 05m"),
 )
@@ -67,8 +74,29 @@ SEAT_ROWS: tuple[tuple[str, str, int, int], ...] = (
 FREE_RECLINERS = frozenset({"L5", "L6"})
 
 
+# A dubbed version plays in fewer theatres (M18): by language, the theatres
+# showing it. A language not listed plays everywhere.
+LANGUAGE_THEATRES: dict[str, tuple[str, ...]] = {"Hindi": ("RGAL",), "Tamil": ("GLXY",)}
+
+
+def language_code(movie: Movie, language: str) -> str:
+    """Event code of one language version: ET00001 English, ET10001 Hindi, ET20001 Tamil."""
+    index = movie.languages.index(language)
+    return movie.code if index == 0 else f"ET{index}{movie.code[3:]}"
+
+
+def movie_version(code: str) -> tuple[Movie, str] | None:
+    """(movie, language) of an event code, any language version."""
+    for movie in MOVIES:
+        for language in movie.languages:
+            if language_code(movie, language) == code:
+                return movie, language
+    return None
+
+
 def movie_by_code(code: str) -> Movie | None:
-    return next((m for m in MOVIES if m.code == code), None)
+    version = movie_version(code)
+    return version[0] if version else None
 
 
 def theatre_by_code(code: str) -> Theatre | None:
@@ -107,8 +135,9 @@ def session_id(theatre: Theatre, day: date, time: str) -> str:
     return f"{theatre.code}-{ymd(day)}-{hhmm}"
 
 
-def schedule(today: date, day: date) -> list[dict]:
+def schedule(today: date, day: date, language: str | None = None) -> list[dict]:
     """Listing for one day: one entry per theatre, with its showtimes."""
+    playing = LANGUAGE_THEATRES.get(language or "")
     return [
         {
             "code": theatre.code,
@@ -123,6 +152,7 @@ def schedule(today: date, day: date) -> list[dict]:
             ],
         }
         for theatre in THEATRES
+        if playing is None or theatre.code in playing
     ]
 
 

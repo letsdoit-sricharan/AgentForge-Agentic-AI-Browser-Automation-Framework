@@ -32,6 +32,9 @@ export const Sidebar: React.FC = () => {
         <NavLink to={ROUTES.PLUGINS} style={({ isActive }) => linkStyle(isActive)}>
           Plugins
         </NavLink>
+        <NavLink to={ROUTES.PREFERENCES} style={({ isActive }) => linkStyle(isActive)}>
+          Preferences
+        </NavLink>
       </nav>
     </aside>
   );

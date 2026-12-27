@@ -71,6 +71,8 @@ export interface TaskOption {
   matches_request?: boolean;
   seat_map?: SeatMap | null;
   seat_map_error?: string | null;
+  language?: string | null;
+  format?: string | null;
   [key: string]: unknown;
 }
 

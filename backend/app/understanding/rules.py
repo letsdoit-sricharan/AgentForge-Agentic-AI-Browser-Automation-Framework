@@ -83,6 +83,21 @@ CITY_ALIASES = {
 }
 _SINGLE_WORD_CITIES = [alias for alias in CITY_ALIASES if " " not in alias]
 
+# Languages films are shown in, with the other names people use (M18).
+LANGUAGES = {
+    "english": "English", "hindi": "Hindi", "tamil": "Tamil", "telugu": "Telugu",
+    "kannada": "Kannada", "malayalam": "Malayalam", "marathi": "Marathi", "bengali": "Bengali",
+    "bangla": "Bengali", "punjabi": "Punjabi", "gujarati": "Gujarati", "odia": "Odia",
+    "oriya": "Odia",
+}
+_LANGUAGE_RE = re.compile(r"\b(" + "|".join(LANGUAGES) + r")\b")
+
+
+def canonical_language(name: str) -> Optional[str]:
+    """'hindi' -> 'Hindi'; None for a name that is not a known language."""
+    return LANGUAGES.get(name.strip().lower())
+
+
 THEATRE_CHAINS = {
     "pvr": "PVR", "inox": "INOX", "cinepolis": "Cinepolis", "cinépolis": "Cinepolis",
     "miraj": "Miraj", "carnival": "Carnival", "mukta": "Mukta", "movietime": "MovieTime",
@@ -113,7 +128,7 @@ _TITLE_END = (
     r"(?=\s+(?:in|at|on|near|for|tomorrow|today|tonight|this|next|coming|day\s+after|around|about"
     r"|after|before|between|by|from|with|under|below|within|please|pls|ideally|preferably"
     r"|morning|afternoon|evening|night|weekend|tickets?|seats?|"
-    + "|".join(WEEKDAYS)
+    + "|".join(WEEKDAYS) + "|(?i:" + "|".join(LANGUAGES) + ")"
     + r")\b|\s+\d{1,2}\s*(?:tickets?|seats?|people|persons?|pax|am\b|pm\b|[:/]|st\b|nd\b|rd\b|th\b)"
     + r"|\s+" + _MONTH_RE + r"\s+\d"
     + r"|\s*[,.!?;()]|\s*$)"
@@ -586,7 +601,7 @@ def _movie(text: str, today: date) -> tuple[Optional[str], tuple[int, int]]:
 
 def _looks_like_another_slot(title: str, today: date) -> bool:
     low = title.lower()
-    if low in _NOT_A_TITLE or title.isdigit() or low in CITY_ALIASES:
+    if low in _NOT_A_TITLE or title.isdigit() or low in CITY_ALIASES or low in LANGUAGES:
         return True
     if re.fullmatch(r"[\d\s:.]*(?:am|pm|a\.m\.|p\.m\.)?", low):
         return True
@@ -717,6 +732,24 @@ def parse_rules(text: str, today: date, *, expecting: Optional[str] = None) -> T
         draft.ambiguous["max_price"] = [Choice(label=f"₹{p:g}", value=f"{p:g}") for p in prices]
     draft.seat_preference = _seat_preference(outside)
 
+    # Language: "in Hindi", "the Tamil version", "preferably Telugu".
+    languages: list[str] = []
+    hardness = "hard"
+    for match in _LANGUAGE_RE.finditer(outside):
+        name = LANGUAGES[match.group(1)]
+        if name not in languages:
+            languages.append(name)
+        # "preferably in Hindi", "ideally the Tamil version"
+        before = re.sub(r"(?:\b(?:in|the)\s+)+$", "", outside[max(0, match.start() - 40):match.start()])
+        if _SOFT_BEFORE.search(before) or _SOFT_AFTER.search(outside[match.end():match.end() + 35]):
+            hardness = "soft"
+    if len(languages) == 1:
+        draft.language = languages[0]
+        draft.language_hardness = hardness
+    elif languages:
+        draft.ambiguous["language"] = [Choice(label=n, value=n) for n in languages]
+        draft.language_hardness = hardness
+
     # A bare answer to the question just asked ("Dune", "Tirupati").
     if expecting in ("movie", "city") and (movie is None if expecting == "movie" else not cities):
         answer = _bare_answer(fixed)
@@ -734,3 +767,87 @@ def parse_rules(text: str, today: date, *, expecting: Optional[str] = None) -> T
     elif cities:
         draft.ambiguous["city"] = [Choice(label=c, value=c) for c in cities]
     return TaskDraft.model_validate(draft.model_dump())
+
+
+# ---------------------------------------------------------------------------
+# Saved preferences (M18): "remember I like the back rows at PVR"
+# ---------------------------------------------------------------------------
+_NAMED_THEATRE = re.compile(
+    r"\b(?:theat(?:re|er)|cinema|multiplex)\s+is\s+([A-Za-z0-9][\w'&:. -]{1,60}?)\s*(?=[,;!?]|\.\s|\.?$|\s+and\b)",
+    re.IGNORECASE,
+)
+_NAMED_CITY = re.compile(
+    r"\b(?:city\s+is|i\s+live\s+in|i'?m\s+in|i\s+am\s+in|i'?m\s+based\s+in|i\s+am\s+based\s+in)\s+"
+    r"([A-Za-z][A-Za-z .-]{1,40}?)\s*(?=[,;!?]|\.\s|\.?$|\s+and\b)",
+    re.IGNORECASE,
+)
+FORGET_WORDS = {
+    "city": "city",
+    "theatre": "preferred_theatre", "theater": "preferred_theatre", "cinema": "preferred_theatre",
+    "seat": "seat_preference", "seats": "seat_preference", "row": "seat_preference", "rows": "seat_preference",
+    "budget": "max_price", "price": "max_price", "prices": "max_price",
+    "language": "language",
+}
+
+
+def parse_preferences(text: str) -> dict[str, object]:
+    """The preferences one message states: city, preferred_theatre,
+    seat_preference, max_price, language. Only what is written; a slot with
+    two readings (two cities, two prices) is left out, never guessed.
+
+    Unlike ``parse_rules`` this does not look for a movie: in "Remember my
+    city is Chennai" nothing is a title.
+    """
+    fixed = normalise(text)
+    found: dict[str, object] = {}
+
+    theatre, _, span = _theatre(fixed)
+    if not theatre:
+        named = _NAMED_THEATRE.search(fixed)
+        if named:
+            theatre, span = named.group(1).strip(" .,'\""), named.span(1)
+    if not theatre:
+        theatre, _, span = _theatre_at(fixed)
+    if not theatre:
+        bare = re.search(r"((?:[A-Z][\w'&.-]*\s+){0,3}?[A-Z][\w'&.-]*\s+(?:Cinemas?|Theat(?:re|er)s?|Multiplex))\b", fixed)
+        if bare:
+            theatre, span = bare.group(1), bare.span(1)
+    if theatre:
+        found["preferred_theatre"] = theatre
+        fixed = fixed[: span[0]] + " " * (span[1] - span[0]) + fixed[span[1]:]
+    low = fixed.lower()
+
+    cities = []
+    for alias in sorted(CITY_ALIASES, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(alias)}\b", low):
+            low = re.sub(rf"\b{re.escape(alias)}\b", " ", low)
+            if CITY_ALIASES[alias] not in cities:
+                cities.append(CITY_ALIASES[alias])
+    if not cities:
+        named = _NAMED_CITY.search(fixed)
+        if named and len(named.group(1).split()) <= 3 and not _LANGUAGE_RE.search(named.group(1).lower()):
+            cities.append(canonical_city(named.group(1)) or named.group(1).strip().title())
+    if len(cities) == 1:
+        found["city"] = cities[0]
+
+    languages = list(dict.fromkeys(LANGUAGES[m.group(1)] for m in _LANGUAGE_RE.finditer(low)))
+    if len(languages) == 1:
+        found["language"] = languages[0]
+
+    seat = _seat_preference(low)
+    if seat:
+        found["seat_preference"] = seat
+
+    prices = _max_price(low)
+    if len(prices) == 1:
+        found["max_price"] = prices[0]
+    return found
+
+
+def preferences_to_forget(text: str) -> list[str]:
+    """Which saved preferences "forget my city and seats" names; every one
+    for "forget my preferences" / "clear everything"."""
+    low = text.lower()
+    if re.search(r"\b(?:preferences?|everything|all of (?:it|them)|defaults?|profile)\b", low):
+        return ["city", "preferred_theatre", "seat_preference", "max_price", "language"]
+    return list(dict.fromkeys(slot for word, slot in FORGET_WORDS.items() if re.search(rf"\b{word}\b", low)))

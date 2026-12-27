@@ -117,6 +117,11 @@ class CollectOptionsStep(BaseBookMyShowStep):
         options = show_options(listing, state.constraints, show_date)
         if not options:
             raise RuntimeError("No show with both a theatre and a time was observed.")
+        # Every show on this listing is in the language chosen in the popup (M18).
+        shown_in = context.state.get("show_language") or {}
+        for option in options:
+            option["language"] = shown_in.get("language")
+            option["format"] = shown_in.get("format")
 
         ticket_count = int(state.constraints.ticket_count or 1)
         to_inspect = inspection_order(options, max_seat_maps(context), state.constraints)

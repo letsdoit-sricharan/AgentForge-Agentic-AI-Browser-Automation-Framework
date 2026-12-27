@@ -15,7 +15,9 @@
                  └─► UNSUPPORTED     DONE | FAILED | CANCELLED
 
 A plugin with no commit workflow (or an explore that found nothing to
-choose) goes from EXPLORING straight to DONE. ``cancel`` works at every
+choose) goes from EXPLORING straight to DONE. A message about saved
+preferences ("remember my city is Chennai", M18) changes them and ends at
+DONE without a job; a request fills what it leaves out from them. ``cancel`` works at every
 stage that is not final.
 
 The stage is never stored. ``stage_of`` works it out from the conversation
@@ -43,6 +45,7 @@ from app.jobs.runner import JobConflict, answer_job, approve_job, cancel_job
 from app.jobs.states import JobState
 from app.jobs.store import Job, JobStore
 from app.plugins.interfaces.manifest import ChoiceRejected, InputRejected, PluginManifest
+from app.preferences import PreferenceStore, is_preference_message
 from app.routing import PluginRouter
 from app.understanding.clarify import pick_choice
 from app.understanding.slots import Choice
@@ -98,6 +101,8 @@ def stage_of(task: Task, job: Optional[Job], manifest: Optional[PluginManifest])
         return Stage.UNSUPPORTED
     if task.outcome == "cancelled":
         return Stage.CANCELLED
+    if task.outcome == "remembered":
+        return Stage.DONE
     if current_job_id(task) is None:
         return Stage.CLARIFYING
     if job is None:
@@ -139,6 +144,12 @@ def _actions(stage: Stage, job: Optional[Job], task: Task) -> list[str]:
     return actions
 
 
+def _notes(job: Optional[Job]) -> list[str]:
+    """What a finished job's result asks to tell the user (``data.notes``)."""
+    notes = (((job.result if job else None) or {}).get("data") or {}).get("notes") or []
+    return [str(n) for n in notes if isinstance(n, str) and n.strip()]
+
+
 def _reply(stage: Stage, task: Task, job: Optional[Job], options: list[dict[str, Any]]) -> str:
     if stage is Stage.CLARIFYING:
         return (task.question or {}).get("text", "")
@@ -151,9 +162,11 @@ def _reply(stage: Stage, task: Task, job: Optional[Job], options: list[dict[str,
     if stage in (Stage.AWAITING_INPUT, Stage.AWAITING_APPROVAL):
         return (job.question if job else None) or ""
     if stage is Stage.CHOOSING:
-        return f"I found {len(options)} option(s). Which one would you like?"
+        return " ".join([f"I found {len(options)} option(s).", *_notes(job), "Which one would you like?"])
     if stage is Stage.DONE:
-        return str(((job.result if job else None) or {}).get("message") or "Done.")
+        if job is None:
+            return task.reply or "Done."
+        return str((job.result or {}).get("message") or "Done.")
     if stage is Stage.FAILED:
         if job is None:
             return "The job behind this task is missing."
@@ -171,14 +184,18 @@ class Conversations:
         jobs: JobStore,
         manifests: Callable[[], Sequence[PluginManifest]],
         owner: Optional[str] = None,
+        preferences: Optional[PreferenceStore] = None,
     ) -> None:
         """``owner``: the signed-in user's id. Tasks and jobs this service
         starts belong to them, and a task of anyone else's is not found. The
-        API always passes it; None (no owner check) is for tests and tools."""
+        API always passes it; None (no owner check) is for tests and tools.
+        ``preferences``: where the owner's saved preferences are (M18); with
+        no store or no owner nothing is remembered or filled in."""
         self._tasks = tasks
         self._jobs = jobs
         self._manifests = manifests
         self._owner = owner
+        self._preferences = preferences
 
     # ------------------------------------------------------------- reading
     def _manifest(self, name: Optional[str]) -> Optional[PluginManifest]:
@@ -274,6 +291,10 @@ class Conversations:
 
         assert message is not None
         messages = [{"role": "user", "text": message}]
+        if is_preference_message(message):
+            remembered = await self._remember(task_id, message, plugin, today or date.today(), day)
+            if remembered is not None:
+                return remembered, []
         if plugin is not None:
             manifest = self._require_plugin(plugin)
             reason = "plugin named by the client"
@@ -336,6 +357,74 @@ class Conversations:
         task = self._save(task, messages=heard)
         return await self._understand(task, manifest, text, draft=task.draft, expecting=question.get("slot"))
 
+    # --------------------------------------------------------- preferences
+    def profile(self, manifest: PluginManifest) -> dict[str, Any]:
+        """The owner's saved preferences for ``manifest``'s plugin."""
+        spec = manifest.conversation
+        if self._preferences is None or self._owner is None or spec is None or spec.preferences is None:
+            return {}
+        return self._preferences.get(self._owner, manifest.name)
+
+    async def _remember(
+        self, task_id: str, message: str, plugin: Optional[str], today: date, day: Optional[str]
+    ) -> Optional[Task]:
+        """Change the saved preferences a "remember"/"forget" message names.
+        None when no plugin takes preferences (the message is then handled
+        as a request)."""
+        candidates = [
+            m for m in self._manifests()
+            if m.conversation is not None and m.conversation.preferences is not None
+            and (plugin is None or m.name == plugin)
+        ]
+        if not candidates:
+            return None
+        manifest = candidates[0]
+        if len(candidates) > 1:
+            decision = await PluginRouter(candidates).route(message)
+            manifest = self._manifest(decision.plugin) if decision.outcome == "routed" else None
+        if manifest is None:
+            names = ", ".join(m.name for m in candidates)
+            reply = f"Which service is that preference for: {names}? Say it again with its name."
+        elif self._preferences is None or self._owner is None:
+            reply = "I can only remember preferences for a signed-in user."
+        else:
+            reply = self._change_preferences(manifest, message, today)
+        logger.info("Conversation %s changed preferences", task_id)
+        return self._new_task(
+            task_id, plugin=manifest.name if manifest else None, today=day, outcome="remembered", reply=reply,
+            messages=[{"role": "user", "text": message}, {"role": "assistant", "text": reply}],
+        )
+
+    def _change_preferences(self, manifest: PluginManifest, message: str, today: date) -> str:
+        assert manifest.conversation is not None and manifest.conversation.preferences is not None
+        assert self._preferences is not None and self._owner is not None
+        spec = manifest.conversation.preferences
+        change = spec.read(message, today)
+        saved = self._preferences.get(self._owner, manifest.name)
+        if change.forget:
+            gone = {k: saved[k] for k in change.forget if k in saved}
+            if not gone:
+                return "There was nothing saved to forget."
+            self._preferences.put(self._owner, manifest.name, {k: v for k, v in saved.items() if k not in gone})
+            return f"Forgotten: {spec.describe(gone)}."
+        if not change.values:
+            return (
+                "I couldn't tell what to remember. Try for example \"remember my city is Chennai\", "
+                "\"remember I like the back rows\" or \"remember my theatre is Galaxy Cinemas\", "
+                "or set it under Preferences."
+            )
+        try:
+            merged = spec.model.model_validate({**saved, **change.values}).model_dump(mode="json", exclude_none=True)
+        except ValidationError as exc:
+            reasons = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())
+            return f"I can't save that: {reasons}."
+        self._preferences.put(self._owner, manifest.name, merged)
+        changed = {k: merged[k] for k in change.values if k in merged}
+        return (
+            f"Saved: {spec.describe(changed)}. I'll use this whenever a request leaves it out; "
+            "anything you say in a request wins."
+        )
+
     async def _pick_plugin(self, text: str, question: dict[str, Any]) -> Optional[str]:
         choices = [Choice.model_validate(c) for c in question.get("choices") or []]
         value, _ = pick_choice(text, choices)
@@ -365,9 +454,15 @@ class Conversations:
             return task, []
         today = date.fromisoformat(task.today) if task.today else date.today()
         try:
-            understood = await spec.understand(message, draft, expecting, today)
+            if spec.preferences is not None:
+                understood = await spec.understand(message, draft, expecting, today, self.profile(manifest))
+            else:
+                understood = await spec.understand(message, draft, expecting, today)
         except InputRejected as exc:
             raise TaskRejected(str(exc)) from exc
+        if understood.profile_used and spec.preferences is not None:
+            note = f"Using your saved preferences: {spec.preferences.describe(understood.profile_used)}."
+            task = self._save(task, messages=[*task.messages, {"role": "assistant", "text": note}])
         if not understood.complete:
             question = understood.question or {"slot": None, "text": "Could you say more?", "choices": []}
             task = self._save(

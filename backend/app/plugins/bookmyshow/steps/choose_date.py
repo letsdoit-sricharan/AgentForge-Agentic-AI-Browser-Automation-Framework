@@ -4,6 +4,8 @@ Purpose:
 
 Responsibilities:
     - Click the Book Tickets button on the movie detail page.
+    - Pick the language in the format popup (M18): the one asked for, or
+      ask the user when a firmly requested one is not offered.
     - Select the requested show date from the date filters.
     - Take screenshots at each sub-step.
 
@@ -26,8 +28,14 @@ from app.plugins.bookmyshow.state.booking_state import (
     ensure_booking_state,
     save_booking_state,
 )
+from app.plugin_framework.steps.step_result import StepResult
+from app.plugins.bookmyshow.selection.language import decide_language
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
+from app.plugins.bookmyshow.steps.decision_result import answer_for, ask
 from app.plugins.bookmyshow.diagnostics import save_screenshot
+
+#: context.state key: the language the shows were listed in (read by collect_options).
+SHOW_LANGUAGE_KEY = "show_language"
 
 logger = logging.getLogger(__name__)
 
@@ -45,14 +53,32 @@ class ChooseDateStep(BaseBookMyShowStep):
     def success_message(self) -> str:
         return "Book Tickets clicked and show date selected successfully."
 
-    async def perform(self, context: WorkflowContext) -> None:
+    async def perform(self, context: WorkflowContext) -> StepResult | None:
         request: BookingRequest = context.input_data["booking_request"]
         state = ensure_booking_state(context, request)
+        want = getattr(request, "language", None)
 
-        # Step A: Click Book Tickets on the movie detail page
+        # Step A: Click Book Tickets on the movie detail page, then a format
         logger.info("  [choose_date] clicking Book Tickets...")
         movie_page = MoviePage(context)
-        await movie_page.click_book_tickets()
+        offered = await movie_page.open_book_tickets()
+        if offered is None:  # straight to the showtimes: no language to choose
+            context.state[SHOW_LANGUAGE_KEY] = {
+                "language": None, "format": None, "offered": [], "requested": want,
+                "note": f"The site did not show a choice of language, so I couldn't pick {want}." if want else None,
+            }
+        else:
+            decision = decide_language(
+                want, getattr(request, "language_hardness", None), offered, answer_for(context, self.name)
+            )
+            if decision.ask:
+                return ask(decision.ask, offered)
+            chosen = await movie_page.choose_format(decision.pick)
+            context.state[SHOW_LANGUAGE_KEY] = {
+                "language": chosen.language, "format": chosen.format, "offered": list(chosen.offered),
+                "requested": want, "note": decision.note,
+            }
+            logger.info("  [choose_date] language %s (asked for %s)", chosen.language, want)
 
         await save_screenshot(context.page, "step_choose_date_after_book_tickets.png")
 

@@ -58,6 +58,7 @@ from app.jobs.observability import job_metrics, job_trace
 from app.jobs.runner import JobRunner, recover_interrupted_jobs
 from app.jobs.screenshots import list_screenshots, prune_screenshots, screenshot_file
 from app.jobs.store import get_job_store
+from app.preferences import get_preference_store
 from app.routing import PluginRouter
 from app.runtime.events.global_bus import get_execution_events
 
@@ -143,7 +144,9 @@ class ChooseInput(BaseModel):
 
 
 def _service(user: User) -> Conversations:
-    return Conversations(get_task_store(), get_job_store(), manifests, owner=user.id)
+    return Conversations(
+        get_task_store(), get_job_store(), manifests, owner=user.id, preferences=get_preference_store()
+    )
 
 
 def _no_payment_data(*values: Any) -> None:

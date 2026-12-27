@@ -55,6 +55,9 @@ class Understood:
     question: Optional[dict[str, Any]] = None
     input: Optional[dict[str, Any]] = None
     source: str = "rules"
+    #: Saved preferences this message's reading newly filled in (M18), by
+    #: preference name. The conversation tells the user it used them.
+    profile_used: dict[str, Any] = field(default_factory=dict)
 
 
 class ChoiceRejected(ValueError):
@@ -65,14 +68,39 @@ class InputRejected(ValueError):
     """What the user said cannot make a valid input (the message says why)."""
 
 
-#: (message, draft or None, the slot the last question asked for, today) -> Understood
-Understand = Callable[[str, Optional[dict[str, Any]], Optional[str], date], Awaitable[Understood]]
+#: (message, draft or None, the slot the last question asked for, today) -> Understood.
+#: A plugin with ``preferences`` also gets the user's saved values as a fifth
+#: argument (an empty dict when nothing is saved).
+Understand = Callable[..., Awaitable[Understood]]
 #: (explore input, options, option_id, seats, dry_run) -> the commit job's input
 BuildCommitInput = Callable[[dict[str, Any], list[dict[str, Any]], str, list[str], bool], dict[str, Any]]
 
 
 def _no_options(result: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     return []
+
+
+@dataclass(frozen=True)
+class Remembered:
+    """What a "remember ..." message asks to change in the saved preferences."""
+
+    values: dict[str, Any] = field(default_factory=dict)
+    forget: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PreferenceSpec:
+    """The preferences a plugin can remember for a user (M18).
+
+    ``model``: a pydantic model whose fields are the preferences, every one
+    optional; it validates what is saved. ``read``: (message, today) -> what a
+    "remember ..." or "forget ..." message changes. ``describe``: saved values
+    -> a short phrase for the user ("city Chennai, seats at the back").
+    """
+
+    model: type[BaseModel]
+    read: Callable[[str, date], Remembered]
+    describe: Callable[[dict[str, Any]], str]
 
 
 @dataclass(frozen=True)
@@ -90,6 +118,7 @@ class ConversationSpec:
     options: Callable[[Optional[dict[str, Any]]], list[dict[str, Any]]] = _no_options
     commit_workflow: Optional[str] = None
     build_commit_input: Optional[BuildCommitInput] = None
+    preferences: Optional[PreferenceSpec] = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +161,10 @@ class PluginManifest:
             "examples": list(self.examples),
             "conversational": self.conversation is not None,
             "commit_workflow": self.conversation.commit_workflow if self.conversation else None,
+            "preferences": (
+                self.conversation.preferences.model.model_json_schema()
+                if self.conversation and self.conversation.preferences else None
+            ),
         }
 
 
@@ -185,4 +218,12 @@ def manifest_problems(plugin: Any) -> list[str]:
                 problems.append(f"conversation commit workflow '{commit}' is not in the manifest")
             elif commit == manifest.default_workflow:
                 problems.append("conversation commit workflow must differ from the default workflow")
+        prefs = conversation.preferences
+        if prefs is not None:
+            if not (isinstance(prefs.model, type) and issubclass(prefs.model, BaseModel)):
+                problems.append("conversation.preferences.model is not a pydantic model")
+            elif any(f.is_required() for f in prefs.model.model_fields.values()):
+                problems.append("every preference must be optional")
+            if not callable(prefs.read) or not callable(prefs.describe):
+                problems.append("conversation.preferences needs callable read and describe")
     return problems

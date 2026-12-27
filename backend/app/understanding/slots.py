@@ -29,7 +29,12 @@ OPTIONAL_SLOTS: tuple[str, ...] = (
     "earliest_time",
     "latest_time",
     "max_price",
+    "language",
+    "language_hardness",
 )
+
+# Slots a saved profile may fill when the user leaves them out (M18).
+PROFILE_SLOTS: tuple[str, ...] = ("city", "preferred_theatre", "seat_preference", "max_price", "language")
 
 ALL_SLOTS: tuple[str, ...] = REQUIRED_SLOTS + OPTIONAL_SLOTS
 
@@ -58,6 +63,12 @@ class TaskDraft(BaseModel):
     earliest_time: Optional[str] = None
     latest_time: Optional[str] = None
     max_price: Optional[float] = Field(None, gt=0)
+    language: Optional[str] = None
+    language_hardness: Optional[Hardness] = None
+
+    # Slots whose value came from the user's saved preferences, not from
+    # what they said (M18). A value the user states removes its slot.
+    from_profile: list[str] = Field(default_factory=list)
 
     # slot -> choices the user must pick from
     ambiguous: dict[str, list[Choice]] = Field(default_factory=dict)
@@ -104,6 +115,34 @@ class TaskDraft(BaseModel):
                 invalid[name] = reason
         data["ambiguous"] = ambiguous
         data["invalid"] = invalid
+        data["from_profile"] = [
+            name for name in self.from_profile
+            if getattr(newer, name) is None and name not in newer.ambiguous and name not in newer.invalid
+        ]
+        return TaskDraft.model_validate(data)
+
+    def with_profile(self, profile: dict[str, object]) -> "TaskDraft":
+        """Fill the profile slots the user left out from their saved preferences.
+
+        Only empty slots are filled: never one the user stated, one waiting
+        for them to pick between choices, or one whose value they gave was
+        unusable. A saved theatre or language is a preference (soft): it
+        orders the options and never hides the others. A saved city and
+        budget are used as if the user had said them.
+        """
+        data = self.model_dump()
+        used = list(self.from_profile)
+        for name in PROFILE_SLOTS:
+            value = profile.get(name)
+            if value in (None, "") or data[name] is not None or name in self.ambiguous or name in self.invalid:
+                continue
+            data[name] = value
+            used.append(name)
+            if name == "preferred_theatre":
+                data["theatre_hardness"] = "soft"
+            if name == "language":
+                data["language_hardness"] = "soft"
+        data["from_profile"] = used
         return TaskDraft.model_validate(data)
 
     def to_request_fields(self) -> dict[str, object]:

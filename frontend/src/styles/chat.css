@@ -118,3 +118,18 @@
 .trace-lines time { font-variant-numeric: tabular-nums; margin-right: 0.35rem; }
 .trace-step_failed, .trace-limit_reached, .trace-llm_refused { color: #b42318; }
 .trace-step_skipped { color: #8a6100; }
+
+/* Preferences (M18) */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs, 4px);
+  margin-bottom: var(--spacing-md);
+}
+.field input,
+.field select {
+  padding: var(--spacing-sm, 6px);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font: inherit;
+}

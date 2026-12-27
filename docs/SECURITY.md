@@ -46,6 +46,7 @@ and what is still open.
 - **Where it is enforced.** The conversation service (`app/conversation/service.py`) is built per request with the signed-in user's id. Its `require()` is the one place a task is looked up, and it treats another user's task as not found.
 - **Routes covered.** Every task route goes through it: read, stream, trace, screenshots, answer, choose, approve and cancel. A screenshot is served only for a job of that task.
 - **Nothing leaks to another user.** Ben gets 404 for each of those routes on Asha's task, Asha's commit is still waiting for her approval afterwards, and `GET /api/metrics` counts only the caller's own jobs.
+- **Saved preferences (M18)** are stored per user and plugin (`user_preferences`) and read and written only with the signed-in user's id: through `/api/preferences` and "remember ..." messages. One user's preferences never fill another user's request, and the preferences API refuses payment details like every other route.
 - **Tasks from before M16** have no owner and are shown to nobody.
 - **Existing databases.** The new `owner` columns are added in place on start-up (`app/database/columns.py`, `ALTER TABLE ... ADD COLUMN`), for SQLite and Postgres alike.
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from dataclasses import dataclass, field
 
 from app.actions.element import FillAction
 from app.browser_engine.models.load_state import LoadState
@@ -34,6 +35,92 @@ from app.plugins.bookmyshow.selection.policy import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class FormatOption:
+    text: str
+    href: str | None
+    mark: str  # data-af-format value set on the element by the scan
+
+
+@dataclass(frozen=True)
+class FormatGroup:
+    """The formats listed under one language heading (language None: no heading)."""
+
+    language: str | None
+    formats: tuple[FormatOption, ...]
+
+
+@dataclass(frozen=True)
+class FormatChoice:
+    """What the "language and format" popup offered and what was clicked (M18)."""
+
+    language: str | None = None
+    format: str | None = None
+    offered: tuple[str, ...] = field(default_factory=tuple)
+
+
+# Read the popup: language headings and the formats listed after each, in
+# page order. Marks every format element with data-af-format="<n>" so the
+# click below finds it again. Read-only.
+_SCAN_FORMATS = r"""
+(languages) => {
+  const LANGS = new Set(languages);
+  const FORMAT = /^(?:2d|3d|4dx(?:\s*3d)?|mx4d|screenx|ice|imax(?:\s*(?:2d|3d))?)$/i;
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+  };
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(visible);
+  const root = dialogs.find((d) => /language|format/i.test(d.getAttribute('aria-label') || ''))
+    || dialogs.find((d) => d.querySelector('a[href*="/buytickets/"]'))
+    || document.body;
+  const groups = [];
+  let current = null;
+  let n = 0;
+  const seen = new Set();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let el;
+  while ((el = walker.nextNode())) {
+    if (!visible(el)) continue;
+    const text = (el.innerText || el.textContent || '').trim();
+    const anchor = el.closest('a[href*="/buytickets/"]');
+    if (!anchor && el.childElementCount === 0 && LANGS.has(text.toLowerCase())) {
+      current = { language: text, formats: [] };
+      groups.push(current);
+      continue;
+    }
+    let target = null;
+    if (el.matches('a[href*="/buytickets/"]')) target = el;
+    else if (!anchor && el.childElementCount === 0 && FORMAT.test(text)) {
+      target = el.closest('button, [role="button"]') || el;
+    }
+    if (target && !seen.has(target)) {
+      seen.add(target);
+      if (!current) { current = { language: null, formats: [] }; groups.push(current); }
+      const mark = String(n++);
+      target.setAttribute('data-af-format', mark);
+      current.formats.push({
+        text: (target.innerText || target.textContent || '').trim(),
+        href: target.href || null,
+        mark,
+      });
+    }
+  }
+  return groups.filter((g) => g.formats.length > 0);
+}
+"""
+
+_CLICK_FORMAT = """
+(mark) => {
+  const el = document.querySelector(`[data-af-format="${mark}"]`);
+  if (!el) return false;
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+  return true;
+}
+"""
 
 
 # The site relabelled its search trigger: click the one button in the page
@@ -370,11 +457,22 @@ class MoviePage(BasePage):
     # Book Tickets
     # ──────────────────────────────────────────────────────────────────
 
-    async def click_book_tickets(self) -> None:
-        """
-        Click 'Book tickets' CTA on the movie details page.
+    async def click_book_tickets(self, language: str | None = None) -> FormatChoice | None:
+        """Click 'Book tickets', then a format: under ``language`` when the
+        popup offers it, else the first one. None when the site went straight
+        to the showtimes (no popup)."""
+        offered = await self.open_book_tickets()
+        if offered is None:
+            return None
+        return await self.choose_format(language)
 
-        Handles format/language popups and age-rating popups deterministically.
+    async def open_book_tickets(self) -> list[str] | None:
+        """
+        Click 'Book tickets' CTA on the movie details page and dismiss the
+        age-rating popup. Returns the languages the format popup offers ([]
+        when it shows none), or None when the site already went to the
+        showtimes page.
+
         No hardcoded sleeps — every wait is tied to a DOM/URL state change.
         """
         # Wait for the page to be fully settled before looking for the button
@@ -435,10 +533,53 @@ class MoviePage(BasePage):
         # If already on buytickets URL, we're done
         if self.BUYTICKETS_URL_FRAG in self.page.url:
             logger.debug("book_tickets: already on buytickets URL")
-            return
+            return None
 
-        # Handle format selection popup (2D / IMAX / English)
-        await self._select_format()
+        # Wait up to 4s for the format popup to appear
+        await self._wait_for_element_visible(
+            selector='a[href*="/buytickets/"], div[role="button"]:has-text("2D"), span:has-text("2D")',
+            timeout_sec=4.0,
+        )
+        groups = await self._scan_formats()
+        return [g.language for g in groups if g.language]
+
+    async def _scan_formats(self) -> list[FormatGroup]:
+        from app.understanding.rules import LANGUAGES
+
+        try:
+            raw = await self.page.evaluate(_SCAN_FORMATS, sorted(LANGUAGES))
+        except BROWSER_ERRORS as exc:
+            logger.debug("format scan failed: %s", exc)
+            return []
+        groups = []
+        for item in raw or []:
+            formats = tuple(
+                FormatOption(text=str(f.get("text") or ""), href=f.get("href"), mark=str(f.get("mark")))
+                for f in item.get("formats") or []
+            )
+            if formats:
+                groups.append(FormatGroup(language=_language_name(item.get("language")), formats=formats))
+        return groups
+
+    async def choose_format(self, language: str | None = None) -> FormatChoice:
+        """Click a format in the open popup: the first 2D under ``language``
+        (or the first language), then wait for the showtimes page."""
+        groups = await self._scan_formats()
+        offered = tuple(g.language for g in groups if g.language)
+        choice = FormatChoice(offered=offered)
+        if groups:
+            wanted = (language or "").strip().lower()
+            group = next((g for g in groups if g.language and g.language.lower() == wanted), groups[0])
+            option = next((f for f in group.formats if f.text.strip().lower() == "2d"), group.formats[0])
+            logger.info("  [book_tickets] format %s / %s", group.language or "-", option.text)
+            if option.href:
+                await self.page.goto(option.href)
+            else:
+                await self.page.evaluate(_CLICK_FORMAT, option.mark)
+            choice = FormatChoice(language=group.language, format=option.text, offered=offered)
+        else:
+            # No recognisable popup: the old heuristics (first buytickets link or 2D badge).
+            await self._select_format()
 
         # Final deterministic wait for /buytickets/ URL
         navigated = await self._wait_for_url_fragment(self.BUYTICKETS_URL_FRAG, timeout_sec=15.0)
@@ -447,6 +588,7 @@ class MoviePage(BasePage):
                 f"Failed to navigate to ticket format/showtimes page. URL: {self.page.url}"
             )
         logger.debug("book_tickets: arrived at buytickets URL: %s", self.page.url)
+        return choice
 
     async def _select_format(self) -> None:
         """
@@ -605,3 +747,10 @@ class MoviePage(BasePage):
             except Exception:
                 return  # element gone = hidden
             await asyncio.sleep(0.25)
+
+def _language_name(text: object) -> str | None:
+    from app.understanding.rules import canonical_language
+
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return canonical_language(text) or text.strip().title()
