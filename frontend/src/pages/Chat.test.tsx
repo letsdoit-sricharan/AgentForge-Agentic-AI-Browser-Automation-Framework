@@ -185,12 +185,12 @@ describe('Chat: errors, cancel and reconnects', () => {
     renderAt('/tasks/task-1');
     const first = await stream();
     act(() => first.fail());
-    await waitFor(() => expect(FakeEventSource.instances.length).toBe(2), { timeout: 3000 });
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(2), { timeout: 8000 });
     expect(first.closed).toBe(true);
 
     api.get.mockResolvedValue(choosing());
     act(() => FakeEventSource.latest()!.fail());
-    await waitFor(() => expect(stage()).toBe('Choose an option'), { timeout: 3000 });
+    await waitFor(() => expect(stage()).toBe('Choose an option'), { timeout: 8000 });
     await new Promise((r) => setTimeout(r, 1200));
     expect(FakeEventSource.instances.length).toBe(2);
   });

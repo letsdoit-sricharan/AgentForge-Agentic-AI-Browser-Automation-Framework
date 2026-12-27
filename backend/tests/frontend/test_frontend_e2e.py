@@ -82,8 +82,22 @@ def server(on_fixture_site):
         thread.join(timeout=20)
 
 
+async def _report_failure(page, tmp_path: Path) -> None:
+    """A timeout alone does not say what the page showed: print it."""
+    shot = tmp_path / "failure.png"
+    try:
+        await page.screenshot(path=str(shot), full_page=True)
+        stage = await page.evaluate("document.querySelector('[data-testid=stage]')?.textContent ?? null")
+        text = await page.inner_text("body", timeout=5_000)
+    except Exception as exc:  # noqa: BLE001 (diagnostics must not hide the failure)
+        print(f"[e2e] could not read the page: {exc}")
+        return
+    print(f"[e2e] url={page.url} stage={stage!r} screenshot={shot}")
+    print("[e2e] page text (last 1500 chars):\n" + text[-1500:])
+
+
 @pytest.fixture
-async def browser_page():
+async def browser_page(request, tmp_path):
     from playwright.async_api import async_playwright
 
     async with async_playwright() as pw:
@@ -92,6 +106,9 @@ async def browser_page():
             page = await browser.new_page()
             page.set_default_timeout(TIMEOUT_MS)
             yield page
+            report = getattr(request.node, "rep_call", None)
+            if report is not None and report.failed:
+                await _report_failure(page, tmp_path)
         finally:
             await browser.close()
 

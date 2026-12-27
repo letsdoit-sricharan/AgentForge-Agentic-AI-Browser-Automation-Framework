@@ -208,6 +208,9 @@ ROUTING_TABLE = [
     ("are seats available for Dune tonight?", "bookmyshow"),
     ("let's catch a movie tonight", "bookmyshow"),
     ("which theatres are screening Leo?", "bookmyshow"),
+    # "bookings" alone (no movie word) once matched nothing offline:
+    ("are bookings open for Dune in Mumbai?", "bookmyshow"),
+    ("tell me when booking opens for Leo", "bookmyshow"),
 ]
 
 

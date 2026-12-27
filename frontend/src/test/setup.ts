@@ -1,5 +1,10 @@
 import { afterEach } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
+
+// findBy/waitFor give up after 1 s by default. With every test file running in
+// parallel a first render can take longer (NotificationBell failed 2 in 6 full
+// runs); a test that passes still finishes as soon as the element is there.
+configure({ asyncUtilTimeout: 5_000 });
 
 /** jsdom has no EventSource: tests drive this one with `emit` and `fail`. */
 export class FakeEventSource {

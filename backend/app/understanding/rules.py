@@ -137,7 +137,9 @@ _NOT_A_TITLE = set(
     ["me", "us", "it", "them", "tickets", "ticket", "seats", "a movie", "any movie", "a film",
      "some movie", "the movie", "movie", "film", "show", "a show", "the show", "today",
      "tomorrow", "tonight", "now", "later", "weekend", "the weekend", "this weekend", "something",
-     "anything", "a ticket", "my family", "my friends", "you"]
+     "anything", "a ticket", "my family", "my friends", "you",
+     # What is left of "a movie" once "movie" is cut off the end.
+     "a", "an", "the", "some", "any"]
     + WEEKDAYS
     + list(NUMBER_WORDS)
 )
@@ -547,10 +549,13 @@ def _theatre_at(text: str) -> tuple[Optional[str], Optional[str], tuple[int, int
     return None, None, (0, 0)
 
 
+# "watch a film in Pune": what follows "film" is the city, not a title.
+_NO_SLOT_NEXT = r"(?!(?:in|at|on|near|for|tomorrow|today|tonight|this|next)\b)"
+
 _TITLE_STARTERS = [
     r"\b(?:tickets?|seats?)\s+(?:for|to|of)\s+(?:the\s+(?:movie|film)\s+)?",
-    r"\b(?:watch|see|catch)\s+(?:the\s+(?:movie|film)\s+)?",
-    r"\b(?:movie|film)\s+(?:called\s+|named\s+)?",
+    r"\b(?:watch|see|catch)\s+(?:(?:the|a|an)\s+(?:movie|film)\s+(?:called\s+|named\s+)?)?" + _NO_SLOT_NEXT,
+    r"\b(?:movie|film)\s+(?:called\s+|named\s+)?" + _NO_SLOT_NEXT,
     r"\bfor\s+(?:the\s+(?:movie|film)\s+)?(?!(?:\d|me\b|us\b|a couple\b))",
     r"\bbook\s+(?:me\s+)?(?!(?:\d|a\b|an\b|the\s+tickets?\b|tickets?\b|seats?\b|"
     + "|".join(NUMBER_WORDS) + r")\b)",

@@ -178,3 +178,19 @@ def test_a_bare_answer_fills_the_slot_that_was_asked(expecting, answer, slot, va
 def test_a_bare_number_is_not_a_ticket_count_unless_asked():
     assert parse_rules("3", TODAY).ticket_count is None
     assert parse_rules("3", TODAY, expecting="movie").movie is None
+
+
+@pytest.mark.parametrize(
+    ("message", "movie", "city"),
+    [
+        # "a movie" minus "movie" once left the title "a".
+        ("I want to watch a movie tomorrow", None, None),
+        ("watch a film in Pune", None, "Pune"),
+        ("I want to watch a movie in Mumbai tomorrow", None, "Mumbai"),
+        ("watch a movie called Dune in Pune", "Dune", "Pune"),
+        ("I want to watch the movie Dune", "Dune", None),
+    ],
+)
+def test_a_movie_is_no_title(message, movie, city):
+    draft = parse_rules(message, TODAY)
+    assert (draft.movie, draft.city) == (movie, city)
