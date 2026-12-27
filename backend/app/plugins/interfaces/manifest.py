@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -89,6 +89,37 @@ class Remembered:
 
 
 @dataclass(frozen=True)
+class WatchCheck:
+    """What one check job of a watch found (M19).
+
+    ``open``: what the user waits for is there (the watch fires);
+    ``not_yet``: the site answered, it is not there yet (check again later);
+    ``error``: the check could not tell (counts towards giving up);
+    ``stuck``: the check needs the user (an answer, an approval): stop now.
+    """
+
+    outcome: Literal["open", "not_yet", "error", "stuck"]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class WatchSpec:
+    """How a plugin's requests can be watched: "tell me when tickets open" (M19).
+
+    ``check_input``: the default workflow's input for one cheap, read-only
+    check, from the watch's (validated) input. ``classify``: (job state, job
+    result, job errors) -> WatchCheck. ``until``: the last day worth watching
+    for (the watch expires after it). ``describe``: the input as a phrase
+    for the user ("Starfall in Chennai on Fri 25 Dec").
+    """
+
+    check_input: Callable[[dict[str, Any]], dict[str, Any]]
+    classify: Callable[[str, Optional[dict[str, Any]], list[str]], WatchCheck]
+    until: Callable[[dict[str, Any]], date]
+    describe: Callable[[dict[str, Any]], str]
+
+
+@dataclass(frozen=True)
 class PreferenceSpec:
     """The preferences a plugin can remember for a user (M18).
 
@@ -119,6 +150,7 @@ class ConversationSpec:
     commit_workflow: Optional[str] = None
     build_commit_input: Optional[BuildCommitInput] = None
     preferences: Optional[PreferenceSpec] = None
+    watch: Optional[WatchSpec] = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +193,7 @@ class PluginManifest:
             "examples": list(self.examples),
             "conversational": self.conversation is not None,
             "commit_workflow": self.conversation.commit_workflow if self.conversation else None,
+            "watchable": bool(self.conversation and self.conversation.watch),
             "preferences": (
                 self.conversation.preferences.model.model_json_schema()
                 if self.conversation and self.conversation.preferences else None
@@ -226,4 +259,9 @@ def manifest_problems(plugin: Any) -> list[str]:
                 problems.append("every preference must be optional")
             if not callable(prefs.read) or not callable(prefs.describe):
                 problems.append("conversation.preferences needs callable read and describe")
+        watch = conversation.watch
+        if watch is not None and not all(
+            callable(f) for f in (watch.check_input, watch.classify, watch.until, watch.describe)
+        ):
+            problems.append("conversation.watch needs callable check_input, classify, until and describe")
     return problems

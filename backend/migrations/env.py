@@ -9,8 +9,10 @@ from sqlalchemy import create_engine
 import app.auth.store  # noqa: F401
 import app.conversation.store  # noqa: F401
 import app.jobs.store  # noqa: F401
+import app.notifications.store  # noqa: F401
 import app.preferences.store  # noqa: F401
 import app.recovery.fix_store  # noqa: F401
+import app.watches.store  # noqa: F401
 from app.database.models import Base
 
 target_metadata = Base.metadata

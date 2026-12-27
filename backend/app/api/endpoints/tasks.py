@@ -60,6 +60,9 @@ from app.jobs.screenshots import list_screenshots, prune_screenshots, screenshot
 from app.jobs.store import get_job_store
 from app.preferences import get_preference_store
 from app.routing import PluginRouter
+from app.notifications import get_notification_store
+from app.watches import get_watch_store
+from app.watches.scheduler import WatchScheduler
 from app.runtime.events.global_bus import get_execution_events
 
 logger = logging.getLogger(__name__)
@@ -145,7 +148,8 @@ class ChooseInput(BaseModel):
 
 def _service(user: User) -> Conversations:
     return Conversations(
-        get_task_store(), get_job_store(), manifests, owner=user.id, preferences=get_preference_store()
+        get_task_store(), get_job_store(), manifests, owner=user.id, preferences=get_preference_store(),
+        watches=get_watch_store(),
     )
 
 
@@ -190,6 +194,26 @@ def resume_interrupted_jobs() -> list[str]:
     if job_ids:
         logger.info("Resuming %d job(s) after restart", len(job_ids))
     return job_ids
+
+
+def watch_scheduler() -> WatchScheduler:
+    """The M19 scheduler over the app's stores (the worker builds one too)."""
+    return WatchScheduler(get_watch_store(), get_job_store(), get_task_store(), manifests, get_notification_store())
+
+
+async def run_watches(stop: asyncio.Event, scheduler: Optional[WatchScheduler] = None) -> None:
+    """JOBS_RUNNER=api: tick the watches until ``stop``, running what they queue here."""
+    scheduler = scheduler or watch_scheduler()
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=settings.WATCH_POLL_SECONDS)
+            break
+        except asyncio.TimeoutError:
+            pass
+        for job_id in scheduler.tick_if_due():
+            task = asyncio.get_running_loop().create_task(_run_task(job_id))
+            _startup_tasks.add(task)
+            task.add_done_callback(_startup_tasks.discard)
 
 
 def _start(background_tasks: BackgroundTasks, job_ids: list[str]) -> None:

@@ -4,6 +4,8 @@ import { streamTask, tasksApi } from '@/api/tasks';
 import { WORKING_STAGES, type Screenshot, type StepEvent, type TaskView } from '@/types/task';
 
 const RECONNECT_MS = 1000;
+/** How often a watched task (M19) is read again, to see it move on when tickets open. */
+export const WATCH_REFRESH_MS = 30_000;
 
 const stepKey = (s: StepEvent) => `${s.job_id}|${s.step}|${s.event_type}|${s.timestamp}`;
 const shotKey = (s: Screenshot) => `${s.job_id}|${s.index}`;
@@ -113,6 +115,20 @@ export const useTask = (taskId: string | null): UseTask => {
       if (timer) clearTimeout(timer);
     };
   }, [taskId, loaded, working, epoch, addSteps, addShots]);
+
+  // While watching nothing streams: read the task now and then. When the
+  // watch fires the stage becomes EXPLORING and the stream above takes over.
+  const watching = loaded && task?.stage === 'WATCHING';
+  useEffect(() => {
+    if (!taskId || !watching) return;
+    const timer = setInterval(() => {
+      tasksApi
+        .get(taskId)
+        .then((t) => current.current === t.request_id && setTask(t))
+        .catch(() => undefined);
+    }, WATCH_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [taskId, watching]);
 
   const run = useCallback(async (call: () => Promise<TaskView>): Promise<TaskView | null> => {
     setBusy(true);

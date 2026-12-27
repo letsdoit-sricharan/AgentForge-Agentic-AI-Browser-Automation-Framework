@@ -17,7 +17,12 @@
 A plugin with no commit workflow (or an explore that found nothing to
 choose) goes from EXPLORING straight to DONE. A message about saved
 preferences ("remember my city is Chennai", M18) changes them and ends at
-DONE without a job; a request fills what it leaves out from them. ``cancel`` works at every
+DONE without a job; a request fills what it leaves out from them.
+
+A request to be told when something opens ("tell me when tickets open",
+M19) is clarified the same way, then WATCHING: a watch checks it on a
+schedule (app/watches) and, once it is open, starts the explore of this
+same conversation, which goes on from EXPLORING as above. ``cancel`` works at every
 stage that is not final.
 
 The stage is never stored. ``stage_of`` works it out from the conversation
@@ -34,7 +39,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 from uuid import uuid4
@@ -46,6 +51,8 @@ from app.jobs.states import JobState
 from app.jobs.store import Job, JobStore
 from app.plugins.interfaces.manifest import ChoiceRejected, InputRejected, PluginManifest
 from app.preferences import PreferenceStore, is_preference_message
+from app.watches.intent import is_watch_message
+from app.watches.store import StaleWatch, WatchStatus, WatchStore
 from app.routing import PluginRouter
 from app.understanding.clarify import pick_choice
 from app.understanding.slots import Choice
@@ -57,6 +64,7 @@ logger = logging.getLogger(__name__)
 
 class Stage(str, Enum):
     CLARIFYING = "CLARIFYING"
+    WATCHING = "WATCHING"
     EXPLORING = "EXPLORING"
     AWAITING_INPUT = "AWAITING_INPUT"
     CHOOSING = "CHOOSING"
@@ -101,8 +109,12 @@ def stage_of(task: Task, job: Optional[Job], manifest: Optional[PluginManifest])
         return Stage.UNSUPPORTED
     if task.outcome == "cancelled":
         return Stage.CANCELLED
-    if task.outcome == "remembered":
+    if task.outcome in ("remembered", "watch_expired"):
         return Stage.DONE
+    if task.outcome == "watching":
+        return Stage.WATCHING
+    if task.outcome == "watch_stopped":
+        return Stage.FAILED
     if current_job_id(task) is None:
         return Stage.CLARIFYING
     if job is None:
@@ -153,6 +165,8 @@ def _notes(job: Optional[Job]) -> list[str]:
 def _reply(stage: Stage, task: Task, job: Optional[Job], options: list[dict[str, Any]]) -> str:
     if stage is Stage.CLARIFYING:
         return (task.question or {}).get("text", "")
+    if stage is Stage.WATCHING:
+        return task.reply or "Watching."
     if stage is Stage.UNSUPPORTED:
         return task.reply or "I can't do that yet."
     if stage is Stage.EXPLORING:
@@ -169,7 +183,7 @@ def _reply(stage: Stage, task: Task, job: Optional[Job], options: list[dict[str,
         return str((job.result or {}).get("message") or "Done.")
     if stage is Stage.FAILED:
         if job is None:
-            return "The job behind this task is missing."
+            return task.reply or "The job behind this task is missing."
         return (job.errors or ["The job failed."])[0]
     return "Cancelled."
 
@@ -185,6 +199,7 @@ class Conversations:
         manifests: Callable[[], Sequence[PluginManifest]],
         owner: Optional[str] = None,
         preferences: Optional[PreferenceStore] = None,
+        watches: Optional[WatchStore] = None,
     ) -> None:
         """``owner``: the signed-in user's id. Tasks and jobs this service
         starts belong to them, and a task of anyone else's is not found. The
@@ -196,6 +211,7 @@ class Conversations:
         self._manifests = manifests
         self._owner = owner
         self._preferences = preferences
+        self._watches = watches
 
     # ------------------------------------------------------------- reading
     def _manifest(self, name: Optional[str]) -> Optional[PluginManifest]:
@@ -264,6 +280,7 @@ class Conversations:
             "errors": list(job.errors) if job else [],
             "actions": _actions(stage, job, task),
             "messages": task.messages,
+            "watch": self._watch_view(task, manifest),
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "updated_at": task.updated_at.isoformat() if task.updated_at else None,
         }
@@ -295,6 +312,7 @@ class Conversations:
             remembered = await self._remember(task_id, message, plugin, today or date.today(), day)
             if remembered is not None:
                 return remembered, []
+        kind = "watch" if is_watch_message(message) and self._can_watch() else None
         if plugin is not None:
             manifest = self._require_plugin(plugin)
             reason = "plugin named by the client"
@@ -316,13 +334,13 @@ class Conversations:
                     "choices": [{"label": name, "value": name} for name in decision.candidates],
                 }
                 task = self._new_task(
-                    task_id, today=day, question=question,
+                    task_id, today=day, question=question, kind=kind,
                     messages=[*messages, {"role": "assistant", "text": question["text"]}],
                 )
                 return task, []
             manifest = self._require_plugin(decision.plugin)
         logger.info("Conversation %s goes to %s (%s)", task_id, manifest.name, reason)
-        task = self._new_task(task_id, plugin=manifest.name, today=day, messages=messages)
+        task = self._new_task(task_id, plugin=manifest.name, today=day, messages=messages, kind=kind)
         return await self._understand(task, manifest, message, draft=None, expecting=None)
 
     # ----------------------------------------------------------- answering
@@ -425,6 +443,75 @@ class Conversations:
             "anything you say in a request wins."
         )
 
+    # -------------------------------------------------------------- watches
+    def _can_watch(self) -> bool:
+        return any(m.conversation is not None and m.conversation.watch is not None for m in self._manifests())
+
+    def _watch_view(self, task: Task, manifest: Optional[PluginManifest]) -> Optional[dict[str, Any]]:
+        if task.kind != "watch" or self._watches is None:
+            return None
+        watch = self._watches.for_task(task.id)
+        if watch is None:
+            return None
+        spec = manifest.conversation.watch if manifest and manifest.conversation else None
+        return {**watch.to_dict(), "description": spec.describe(watch.input) if spec else None}
+
+    def _start_watch(
+        self, task: Task, manifest: PluginManifest, validated: dict[str, Any], draft: dict[str, Any], today: date
+    ) -> Task:
+        from app.core.config import settings
+
+        assert manifest.conversation is not None and manifest.conversation.watch is not None
+        spec = manifest.conversation.watch
+        if self._watches is None or self._owner is None:
+            raise TaskRejected("Watching needs a signed-in user.")
+        active = self._watches.list(self._owner, active=True)
+        if len(active) >= settings.WATCH_MAX_PER_USER:
+            raise TaskRejected(
+                f"You are already watching {len(active)} requests, the most I keep at once. Stop one first."
+            )
+        until = spec.until(validated)
+        if until < today:
+            raise TaskRejected("That date has already passed.")
+        now = datetime.now(timezone.utc)
+        expires = min(
+            datetime.combine(until + timedelta(days=1), time.min, tzinfo=timezone.utc),
+            now + timedelta(days=settings.WATCH_MAX_DAYS),
+        )
+        self._watches.create(
+            str(uuid4()), owner=self._owner, plugin=manifest.name, task_id=task.id, input=validated,
+            interval_seconds=settings.WATCH_INTERVAL_SECONDS, next_check_at=now, expires_at=expires,
+        )
+        minutes = settings.WATCH_INTERVAL_SECONDS // 60
+        reply = (
+            f"I'll check every {minutes} minutes and tell you here as soon as tickets for "
+            f"{spec.describe(validated)} are open; then I'll look up the shows for you to choose from. "
+            "Nothing is booked without you."
+        )
+        logger.info("Conversation %s watches %s", task.id, manifest.name)
+        return self._save(
+            task, draft=draft, question=None, outcome="watching", reply=reply,
+            messages=[*task.messages, {"role": "assistant", "text": reply}],
+        )
+
+    def _stop_watch(self, task: Task) -> None:
+        if self._watches is None:
+            return
+        for _ in range(3):
+            watch = self._watches.for_task(task.id)
+            if watch is None or watch.status.is_final:
+                return
+            if watch.check_job_id:
+                try:
+                    cancel_job(self._jobs, watch.check_job_id)
+                except (JobConflict, KeyError):
+                    pass  # already finished
+            try:
+                self._watches.update(watch.id, watch.version, status=WatchStatus.CANCELLED, check_job_id=None)
+                return
+            except StaleWatch:
+                continue  # the scheduler changed it: read again
+
     async def _pick_plugin(self, text: str, question: dict[str, Any]) -> Optional[str]:
         choices = [Choice.model_validate(c) for c in question.get("choices") or []]
         value, _ = pick_choice(text, choices)
@@ -471,6 +558,8 @@ class Conversations:
             )
             return task, []
         validated = self._validated(manifest, understood.input or {})
+        if task.kind == "watch" and spec.watch is not None:
+            return self._start_watch(task, manifest, validated, understood.draft, today), []
         job_id = str(uuid4())
         task = self._save(task, draft=understood.draft, question=None, explore_job_id=job_id)
         self._create_job(job_id, manifest, manifest.default_workflow, validated, dry_run=True)
@@ -519,6 +608,9 @@ class Conversations:
         stage = self.stage(task)
         if stage.is_final:
             raise TaskConflict(f"The task is already {stage.value}.")
+        if stage is Stage.WATCHING:
+            self._stop_watch(task)
+            return self._save(task, outcome="cancelled", reply="Stopped watching.")
         job_id = current_job_id(task)
         job = self._jobs.get(job_id) if job_id else None
         if job is not None and not job.state.is_final:

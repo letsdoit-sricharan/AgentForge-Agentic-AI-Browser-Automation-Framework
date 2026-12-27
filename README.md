@@ -67,6 +67,12 @@ Saved preferences (M18): under **Preferences** in the app, or in the chat ("reme
 Chennai", "from now on I like the back rows", "forget my budget"). A request uses them only for
 what it leaves out; a saved theatre or language only puts those shows first.
 
+Watching (M19): "tell me when tickets open for Dune in Mumbai on 5 Jan". The agent checks every
+30 minutes (a quick read-only look, no seat maps) until the date is open, then looks up the shows
+and leaves them in the task for you to choose; it never chooses or books by itself. You are told by
+the bell at the top of the app, and by a browser notification while a tab is open if you allow it.
+Nothing is sent outside the app. **Stop watching** ends it; it also ends after the show date.
+
 Deploying to a server (HTTPS, releases from tags, the smoke test, backups):
 [docs/DEPLOY.md](docs/DEPLOY.md).
 

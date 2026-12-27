@@ -12,8 +12,10 @@ from sqlalchemy import create_engine, inspect, text
 import app.auth.store  # noqa: F401  (every model registered on Base)
 import app.conversation.store  # noqa: F401
 import app.jobs.store  # noqa: F401
+import app.notifications.store  # noqa: F401
 import app.preferences.store  # noqa: F401
 import app.recovery.fix_store  # noqa: F401
+import app.watches.store  # noqa: F401
 from app.auth.store import UserStore
 from app.conversation.store import TaskStore
 from app.database.migrate import downgrade, upgrade
@@ -24,9 +26,9 @@ from app.recovery.fix_store import FixStore
 
 TABLES = {
     "agent_sessions", "conversation_tasks", "job_events", "job_transitions", "job_workers",
-    "jobs", "recovery_fixes", "user_preferences", "users",
+    "jobs", "notifications", "recovery_fixes", "user_preferences", "users", "watches",
 }
-HEAD = "0002"
+HEAD = "0003"
 
 
 @pytest.fixture
@@ -175,8 +177,41 @@ def test_a_m17_database_gains_the_preferences_table(url):
     store.dispose()
 
 
-def test_downgrade_to_m17_drops_only_the_preferences_table(url):
+def test_downgrade_to_m17_drops_only_the_newer_tables(url):
     upgrade(url=url)
     downgrade("0001", url=url)
     assert revision(url) == "0001"
-    assert tables(url) == TABLES - {"user_preferences"}
+    assert tables(url) == TABLES - {"user_preferences", "watches", "notifications"}
+
+
+def test_a_m18_database_gains_watches_notifications_and_the_task_kind(url):
+    upgrade("0002", url=url)
+    assert not {"watches", "notifications"} & tables(url)
+    upgrade(url=url)
+    assert revision(url) == HEAD
+    assert differences(url) == []
+    from app.notifications import NotificationStore
+    store = NotificationStore(url)
+    store.add("u1", "Tickets are open", "Go")
+    assert store.unread("u1") == 1
+    store.dispose()
+
+
+def test_0003_adopts_tables_and_a_column_the_stores_created(url):
+    upgrade("0002", url=url)
+    from app.notifications import NotificationStore
+    from app.watches.store import WatchStore
+    for store in (TaskStore(url), WatchStore(url), NotificationStore(url)):
+        store.dispose()
+    upgrade(url=url)
+    assert revision(url) == HEAD
+    assert differences(url) == []
+
+
+def test_downgrade_to_m18_drops_only_the_m19_schema(url):
+    upgrade(url=url)
+    downgrade("0002", url=url)
+    assert tables(url) == TABLES - {"watches", "notifications"}
+    engine = create_engine(url)
+    assert "kind" not in {c["name"] for c in inspect(engine).get_columns("conversation_tasks")}
+    engine.dispose()

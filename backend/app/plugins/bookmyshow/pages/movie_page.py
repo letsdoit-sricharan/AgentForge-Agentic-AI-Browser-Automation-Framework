@@ -37,6 +37,10 @@ from app.plugins.bookmyshow.selection.policy import (
 logger = logging.getLogger(__name__)
 
 
+class BookingNotOpen(RuntimeError):
+    """The movie page has no Book tickets button (yet): bookings are not open (M19)."""
+
+
 @dataclass(frozen=True)
 class FormatOption:
     text: str
@@ -520,6 +524,8 @@ class MoviePage(BasePage):
                     logger.debug("book_tickets: navigated via href")
                 else:
                     logger.debug("book_tickets: JS click dispatched")
+            elif self.BUYTICKETS_URL_FRAG not in self.page.url:
+                raise BookingNotOpen("The movie page has no Book tickets button: bookings are not open yet.")
 
         # Handle age-rating popup ("Continue") — wait up to 5s for it to appear
         await self._dismiss_popup_if_visible(

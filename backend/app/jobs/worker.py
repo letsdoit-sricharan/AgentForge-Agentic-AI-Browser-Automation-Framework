@@ -59,6 +59,7 @@ class Worker:
         name: Optional[str] = None,
         settings: Any = None,
         after_job: Optional[Callable[[], Any]] = None,
+        on_poll: Optional[Callable[[], Any]] = None,
     ) -> None:
         if settings is None:
             from app.core.config import settings
@@ -67,6 +68,7 @@ class Worker:
         self._settings = settings
         self._runner = JobRunner(store, executor, settings)
         self._after_job = after_job
+        self._on_poll = on_poll  # M19: the watch scheduler's tick; what it queues is polled next
         self._running: dict[str, asyncio.Task] = {}
         self._started_at = datetime.now(timezone.utc)
 
@@ -118,6 +120,11 @@ class Worker:
                     self._settings.WORKER_CONCURRENCY)
         try:
             while not stop.is_set():
+                if self._on_poll is not None:
+                    try:
+                        self._on_poll()
+                    except Exception:  # a broken hook must not stop the jobs
+                        logger.exception("Worker %s: the poll hook failed", self.name)
                 try:
                     self.poll_once()
                     self._beat()

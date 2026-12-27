@@ -8,6 +8,8 @@
   never from what the client sends.
 - ``preferences`` (M18): a home city, a theatre, a seat position, a budget
   per ticket and a language, filled in when a request leaves them out.
+- ``watch`` (M19): "tell me when tickets open": a check is an explore that
+  opens no seat map; it is open once a show matches the request.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from app.plugins.interfaces.manifest import (
     PreferenceSpec,
     Remembered,
     Understood,
+    WatchCheck,
+    WatchSpec,
 )
 from app.understanding import TaskDraft, Understander, rules
 
@@ -166,10 +170,50 @@ def build_commit_input(
     }
 
 
+def watch_check_input(request: dict[str, Any]) -> dict[str, Any]:
+    """A check opens no seat map: it only needs the listing."""
+    return {**request, "max_seat_maps": 0}
+
+
+def classify_check(state: str, result: Optional[dict[str, Any]], errors: list[str]) -> WatchCheck:
+    data = (result or {}).get("data") or {}
+    if state == "COMPLETED":
+        listed = options(result)
+        matching = [o for o in listed if o.get("matches_request")]
+        if matching:
+            return WatchCheck("open", f"{len(matching)} show(s) match your request")
+        if listed:
+            return WatchCheck("not_yet", f"{len(listed)} show(s) listed, none matches your request yet")
+        return WatchCheck("not_yet", "no shows are listed yet")
+    if state == "FAILED":
+        reason = (errors or [str((result or {}).get("message") or "the check failed")])[0]
+        # The page answered and said no (movie not listed, date not open):
+        # not yet. Anything else is a failed check.
+        return WatchCheck("not_yet" if data.get("unavailable") else "error", reason)
+    if state in ("AWAITING_INPUT", "AWAITING_APPROVAL"):
+        return WatchCheck("stuck", "the check needs an answer from you")
+    return WatchCheck("error", f"the check ended {state.lower()}")
+
+
+def watch_until(request: dict[str, Any]) -> date:
+    return date.fromisoformat(str(request["show_date"]))
+
+
+def describe_watch(request: dict[str, Any]) -> str:
+    day = watch_until(request)
+    text = f"{request.get('movie')} in {request.get('city')} on {day.strftime('%a')} {day.day} {day.strftime('%b')}"
+    extras = [f"at {request['preferred_theatre']}" if request.get("preferred_theatre") else None,
+              f"in {request['language']}" if request.get("language") else None]
+    return " ".join([text, *[e for e in extras if e]])
+
+
 CONVERSATION = ConversationSpec(
     understand=understand,
     options=options,
     commit_workflow="commit_workflow",
     build_commit_input=build_commit_input,
     preferences=PreferenceSpec(model=Preferences, read=read_preferences, describe=describe_preferences),
+    watch=WatchSpec(
+        check_input=watch_check_input, classify=classify_check, until=watch_until, describe=describe_watch
+    ),
 )

@@ -16,7 +16,7 @@
 
 ### The worker
 
-- **Run one worker.** It runs up to `WORKER_CONCURRENCY` jobs at once, each with its own browser. A second worker refuses to start while the first one's heartbeat is fresh, because on start-up a worker takes over every job left RUNNING.
+- **Run one worker.** It runs up to `WORKER_CONCURRENCY` jobs at once, each with its own browser. A second worker refuses to start while the first one's heartbeat is fresh, because on start-up a worker takes over every job left RUNNING. The worker also runs the watches (M19): each poll it queues the checks that are due (`WATCH_*` settings in `backend/app/core/config.py`).
 - **Stopping** (`docker compose stop`, a deploy):
   - running jobs get 20 s to finish or reach a wait
   - jobs still running after that are stopped, and the next start resumes each from its last checkpoint

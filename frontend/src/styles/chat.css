@@ -133,3 +133,10 @@
   border-radius: 6px;
   font: inherit;
 }
+
+/* Watching (M19) */
+.stage-watching { background: #ede9fe; }
+.watch-panel { border: 1px solid var(--color-border); border-radius: 8px; padding: var(--spacing-md); background: var(--color-surface); display: flex; flex-direction: column; gap: 0.35rem; }
+.watch-panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; margin: 0; }
+.watch-panel dt { color: var(--color-text-secondary); }
+.watch-panel dd { margin: 0; }

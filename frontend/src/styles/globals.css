@@ -58,3 +58,12 @@ a {
 button {
   font-family: inherit;
 }
+
+/* Notification bell (M19) */
+.bell-count { margin-left: 0.25rem; padding: 0 0.4rem; border-radius: var(--radius-full); background: #dc2626; color: #fff; font-size: 0.75rem; }
+.bell-panel { position: absolute; right: 0; top: calc(100% + 0.4rem); width: 22rem; max-height: 26rem; overflow-y: auto; padding: var(--spacing-md); display: flex; flex-direction: column; gap: var(--spacing-sm); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); z-index: 20; }
+.bell-head { display: flex; justify-content: space-between; align-items: center; }
+.bell-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.bell-item { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 0.15rem; padding: 0.5rem; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+.bell-item:hover { background: var(--color-border); }
+.bell-unread { background: #eff6ff; }

@@ -186,3 +186,27 @@ def preference_store():
     yield store
     set_preference_store(None)
     store.dispose()
+
+
+@pytest.fixture(autouse=True)
+def watch_store():
+    """Every test gets its own empty watch store (M19), never agentforge.db."""
+    from app.watches import WatchStore, set_watch_store
+
+    store = WatchStore("sqlite://")
+    set_watch_store(store)
+    yield store
+    set_watch_store(None)
+    store.dispose()
+
+
+@pytest.fixture(autouse=True)
+def notification_store():
+    """Every test gets its own empty notification store (M19)."""
+    from app.notifications import NotificationStore, set_notification_store
+
+    store = NotificationStore("sqlite://")
+    set_notification_store(store)
+    yield store
+    set_notification_store(None)
+    store.dispose()

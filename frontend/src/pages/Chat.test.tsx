@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { MemoryRouter, useLocation, useRoutes } from 'react-router-dom';
 import { routeConfig } from '@/app/routes';
+import { notificationsApi } from '@/api/notifications';
 import { localToday, tasksApi } from '@/api/tasks';
 import { errorMessage } from '@/api/client';
 import { FakeEventSource } from '@/test/setup';
@@ -47,6 +48,7 @@ const mocks = () => ({
   approve: vi.spyOn(tasksApi, 'approve'),
   cancel: vi.spyOn(tasksApi, 'cancel'),
   screenshots: vi.spyOn(tasksApi, 'screenshots').mockResolvedValue([]),
+  notifications: vi.spyOn(notificationsApi, 'list').mockResolvedValue({ unread: 0, items: [] }),
 });
 
 let api: ReturnType<typeof mocks>;
@@ -253,3 +255,69 @@ describe('Plugins page', () => {
   });
 });
 
+
+describe('Chat: watching (M19)', () => {
+  const watching = (over: Partial<NonNullable<ReturnType<typeof makeTask>['watch']>> = {}) =>
+    makeTask({
+      stage: 'WATCHING',
+      reply: "I'll check every 30 minutes and tell you here as soon as tickets for Dune in Mumbai on Tue 5 Jan are open.",
+      question: null,
+      actions: ['cancel'],
+      messages: [
+        { role: 'user', text: 'Tell me when tickets open for Dune in Mumbai on 5 Jan' },
+        { role: 'assistant', text: "I'll check every 30 minutes and tell you here as soon as tickets are open." },
+      ],
+      watch: {
+        id: 'w1',
+        status: 'ACTIVE',
+        description: 'Dune in Mumbai on Tue 5 Jan',
+        interval_seconds: 1800,
+        next_check_at: '2026-12-27T10:30:00+00:00',
+        expires_at: '2027-01-06T00:00:00+00:00',
+        checking: false,
+        checks: 1,
+        errors_in_row: 0,
+        last_checked_at: '2026-12-27T10:00:00+00:00',
+        last_outcome: 'not_yet',
+        last_reason: '2027-01-05 is not open for booking yet.',
+        ...over,
+      },
+    });
+
+  it('shows what is watched and stops it', async () => {
+    api.get.mockResolvedValue(watching());
+    renderAt('/tasks/task-1');
+    await waitFor(() => expect(stage()).toBe('Watching'));
+    const panel = screen.getByRole('region', { name: 'Watch' });
+    expect(panel.textContent).toContain('Dune in Mumbai on Tue 5 Jan');
+    expect(panel.textContent).toContain('not open yet');
+    expect(panel.textContent).toContain('2027-01-05 is not open for booking yet.');
+    expect(screen.queryByLabelText('Your answer')).toBeNull();
+
+    api.cancel.mockResolvedValue(makeTask({ stage: 'CANCELLED', final: true, actions: [], question: null, reply: 'Stopped watching.' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop watching' }));
+    expect(api.cancel).toHaveBeenCalledWith('task-1');
+    await waitFor(() => expect(stage()).toBe('Cancelled'));
+    expect(screen.queryByRole('region', { name: 'Watch' })).toBeNull();
+  });
+
+  it('reads the task again while watching and follows the explore once it fires', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.get.mockResolvedValue(watching());
+      renderAt('/tasks/task-1');
+      await waitFor(() => expect(stage()).toBe('Watching'));
+      const replay = await stream(); // a task that is not working is streamed once, to replay its steps
+      act(() => replay.emit('task', watching()));
+      api.get.mockResolvedValue(exploring());
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await waitFor(() => expect(stage()).toBe('Looking up'));
+      await waitFor(() => expect(FakeEventSource.latest()).not.toBe(replay)); // the explore is followed live
+      expect(FakeEventSource.latest()!.url).toBe('/api/tasks/task-1/stream');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

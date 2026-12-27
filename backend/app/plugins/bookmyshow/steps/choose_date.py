@@ -21,7 +21,7 @@ import logging
 from app.plugin_framework.workflow.workflow_context import WorkflowContext
 from app.plugins.bookmyshow.models.booking_request import BookingRequest
 from app.plugins.bookmyshow.observation.collector import BookMyShowObserver
-from app.plugins.bookmyshow.pages.movie_page import MoviePage
+from app.plugins.bookmyshow.pages.movie_page import BookingNotOpen, MoviePage
 from app.plugins.bookmyshow.pages.theatre_page import TheatrePage
 from app.plugins.bookmyshow.state.booking_state import (
     VerifiedSelection,
@@ -31,7 +31,7 @@ from app.plugins.bookmyshow.state.booking_state import (
 from app.plugin_framework.steps.step_result import StepResult
 from app.plugins.bookmyshow.selection.language import decide_language
 from app.plugins.bookmyshow.steps.base_step import BaseBookMyShowStep
-from app.plugins.bookmyshow.steps.decision_result import answer_for, ask
+from app.plugins.bookmyshow.steps.decision_result import answer_for, ask, unavailable
 from app.plugins.bookmyshow.diagnostics import save_screenshot
 
 #: context.state key: the language the shows were listed in (read by collect_options).
@@ -61,7 +61,10 @@ class ChooseDateStep(BaseBookMyShowStep):
         # Step A: Click Book Tickets on the movie detail page, then a format
         logger.info("  [choose_date] clicking Book Tickets...")
         movie_page = MoviePage(context)
-        offered = await movie_page.open_book_tickets()
+        try:
+            offered = await movie_page.open_book_tickets()
+        except BookingNotOpen as exc:
+            return unavailable(str(exc))
         if offered is None:  # straight to the showtimes: no language to choose
             context.state[SHOW_LANGUAGE_KEY] = {
                 "language": None, "format": None, "offered": [], "requested": want,
@@ -86,6 +89,14 @@ class ChooseDateStep(BaseBookMyShowStep):
         show_date_str = str(request.show_date)
         logger.info("  [choose_date] selecting date: %s", show_date_str)
         theatre_page = TheatrePage(context)
+        # A date the site does not list is not open for booking (yet): say
+        # so instead of failing on a missing button (M19 watches rely on it).
+        await theatre_page.wait_for_theatres()
+        listed = [d.label for d in (await BookMyShowObserver().collect(context.page)).date_candidates]
+        if listed and show_date_str not in listed:
+            return unavailable(
+                f"{show_date_str} is not open for booking yet (dates listed: {', '.join(listed)}).", listed
+            )
         await theatre_page.select_date(show_date_str)
 
         observation = await BookMyShowObserver().collect(context.page)

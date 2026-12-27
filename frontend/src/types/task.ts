@@ -2,6 +2,7 @@
 
 export type Stage =
   | 'CLARIFYING'
+  | 'WATCHING'
   | 'EXPLORING'
   | 'AWAITING_INPUT'
   | 'CHOOSING'
@@ -83,6 +84,22 @@ export interface JobResult {
   [key: string]: unknown;
 }
 
+/** A watch on a request (M19): checked on a schedule until tickets open. */
+export interface WatchInfo {
+  id: string;
+  status: 'ACTIVE' | 'FIRED' | 'EXPIRED' | 'STOPPED' | 'CANCELLED';
+  description: string | null;
+  interval_seconds: number;
+  next_check_at: string;
+  expires_at: string;
+  checking: boolean;
+  checks: number;
+  errors_in_row: number;
+  last_checked_at: string | null;
+  last_outcome: string | null;
+  last_reason: string | null;
+}
+
 export interface TaskView {
   request_id: string;
   stage: Stage;
@@ -102,6 +119,7 @@ export interface TaskView {
   errors: string[];
   actions: Action[];
   messages: Message[];
+  watch?: WatchInfo | null;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -140,6 +158,7 @@ export interface PluginInfo {
   examples: string[];
   conversational: boolean;
   commit_workflow: string | null;
+  watchable?: boolean;
 }
 
 /** One line of a job's trace (M14), oldest first. */

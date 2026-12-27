@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ROUTES } from '@/utils/routes';
 import { useAuth } from '@/auth/context';
+import { NotificationBell } from '@/components/layout/NotificationBell';
 
 export const Header: React.FC = () => {
   const headerStyle: React.CSSProperties = {
@@ -25,6 +26,7 @@ export const Header: React.FC = () => {
       </Link>
       {auth && (
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 'var(--spacing-md)', alignItems: 'center' }}>
+          <NotificationBell />
           <span style={{ color: 'var(--color-text-secondary)' }}>{auth.user.name}</span>
           <button type="button" onClick={() => void auth.signOut()}>
             Sign out

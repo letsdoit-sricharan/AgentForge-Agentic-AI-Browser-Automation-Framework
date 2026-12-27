@@ -25,6 +25,7 @@ pages the way real sites change, for the evaluation (M15):
     "renamed_search"   the search box trigger is relabelled ("Find movies,
                        events and more"), so the plugin's selector misses it
     "down"             every page answers 503 Service Unavailable
+    "coming_soon"      movie pages have no Book tickets button yet (M19)
 
 Use it from a test with ``FixtureSite`` (a context manager), or by hand:
 ``python -m tests.fixture_site`` from ``backend/``.
@@ -57,7 +58,7 @@ _SEAT_RE = re.compile(r"^/seat-layout/(ET\d{5})/([A-Z]{4}-\d{8}-\d{4}[AP]M)/?$")
 _SEAT_API_RE = re.compile(r"^/api/seat-layout/([A-Z]{4}-\d{8}-\d{4}[AP]M)\.json$")
 _CITY_RE = re.compile(r"^/explore/home/([a-z-]+)/?$")
 
-VARIANTS = ("", "popup", "popup_custom", "renamed_search", "down")
+VARIANTS = ("", "popup", "popup_custom", "renamed_search", "down", "coming_soon")
 
 _PROMO = """<div class="overlay promo" role="dialog" aria-modal="true" aria-label="Notifications"
   style="z-index:50">
@@ -286,6 +287,14 @@ class FixtureSite:
         )
 
     def movie(self, city: str, movie: data.Movie) -> str:
+        if self.variant == "coming_soon":
+            body = f"""{_header(city)}
+<main class="movie">
+  <h1 id="movie-title">{_e(movie.title)}</h1>
+  <p>{_e(movie.runtime)} · {_e(movie.genres)} · {_e(movie.rating)}</p>
+  <p class="muted">Coming soon. Bookings are not open yet.</p>
+</main>"""
+            return _page(f"{movie.title} - {SITE_NAME}", "movie-soon", body)
         formats = []
         for index, language in enumerate(movie.languages):
             href = _e(buytickets_path(movie, city, self.today, language))

@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -63,6 +64,21 @@ class Settings(BaseSettings):
     WORKER_SHUTDOWN_GRACE_SECONDS: float = 20.0
     # A worker not heard from in this many seconds counts as down (/health/ready).
     WORKER_STALE_SECONDS: float = 30.0
+
+    # -----------------------------------------------------------------------
+    # Watches (M19, app/watches): "tell me when tickets open". A watch runs a
+    # read-only check job every WATCH_INTERVAL_SECONDS until what it waits
+    # for is there, its date passes or it gives up after WATCH_MAX_ERRORS
+    # failed checks in a row. The scheduler looks for due watches every
+    # WATCH_POLL_SECONDS (in the worker, or in the API with JOBS_RUNNER=api).
+    # -----------------------------------------------------------------------
+    WATCH_INTERVAL_SECONDS: int = Field(1800, ge=900)
+    WATCH_POLL_SECONDS: float = 30.0
+    WATCH_MAX_PER_USER: int = 5
+    # Checks running at the same time, over all users: be gentle with sites.
+    WATCH_MAX_CHECKS_AT_ONCE: int = 1
+    WATCH_MAX_ERRORS: int = 5
+    WATCH_MAX_DAYS: int = 30
 
     # -----------------------------------------------------------------------
     # Sign-in and rate limits (M16, app/auth). Every /api route needs a

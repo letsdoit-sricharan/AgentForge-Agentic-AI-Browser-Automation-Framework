@@ -8,13 +8,14 @@ app in frontend/ (it talks to /api/tasks).
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.endpoints import preferences, tasks
+from app.api.endpoints import notifications, preferences, tasks
 from app.api.endpoints.auth import auth_router
 from app.auth import CLIENT_HEADER, current_user, get_user_store
 from app.core.config import settings
@@ -51,8 +52,18 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     if settings.JOBS_RUNNER == "api" and settings.JOBS_RESUME_ON_STARTUP:
         tasks.resume_interrupted_jobs()
     tasks.clean_up_screenshots()
+    # M19: with JOBS_RUNNER=worker the worker ticks the watches instead.
+    stop_watches = asyncio.Event()
+    watches = (
+        asyncio.get_running_loop().create_task(tasks.run_watches(stop_watches))
+        if settings.JOBS_RUNNER == "api" else None
+    )
 
     yield
+
+    stop_watches.set()
+    if watches is not None:
+        await watches
 
     logger.info("=" * 60)
     logger.info(f"Shutting down {settings.APP_NAME}")
@@ -110,6 +121,8 @@ app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(tasks.plugins_router, prefix="/api/plugins", tags=["Platform"], dependencies=signed_in)
 app.include_router(tasks.tasks_router, prefix="/api/tasks", tags=["Tasks"], dependencies=signed_in)
 app.include_router(tasks.metrics_router, prefix="/api/metrics", tags=["Platform"], dependencies=signed_in)
+app.include_router(notifications.notifications_router, prefix="/api/notifications", tags=["Notifications"],
+                   dependencies=signed_in)
 app.include_router(preferences.preferences_router, prefix="/api/preferences", tags=["Preferences"], dependencies=signed_in)
 
 # ---------------------------------------------------------------------------

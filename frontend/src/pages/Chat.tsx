@@ -8,12 +8,14 @@ import { ResultView } from '@/components/chat/ResultView';
 import { StepProgress } from '@/components/chat/StepProgress';
 import { TraceView } from '@/components/chat/TraceView';
 import { Transcript } from '@/components/chat/Transcript';
+import { WatchPanel } from '@/components/chat/WatchPanel';
 import { useTask } from '@/hooks/useTask';
 import type { Stage } from '@/types/task';
 import '@/styles/chat.css';
 
 const STAGE_TEXT: Record<Stage, string> = {
   CLARIFYING: 'Needs your answer',
+  WATCHING: 'Watching',
   EXPLORING: 'Looking up',
   AWAITING_INPUT: 'Needs your answer',
   CHOOSING: 'Choose an option',
@@ -76,7 +78,7 @@ export const Chat: React.FC = () => {
               </span>
               {canCancel && (
                 <button type="button" className="btn btn-outline" onClick={t.cancel} disabled={t.busy}>
-                  Cancel
+                  {task.stage === 'WATCHING' ? 'Stop watching' : 'Cancel'}
                 </button>
               )}
               <Link to="/" className="btn btn-ghost">
@@ -114,6 +116,8 @@ export const Chat: React.FC = () => {
         )}
 
         {task && <Transcript task={task} onPick={t.answer} disabled={t.busy || !canAnswer} />}
+
+        {task?.watch && task.stage === 'WATCHING' && <WatchPanel watch={task.watch} />}
 
         {task?.stage === 'CHOOSING' && task.actions.includes('choose') && (
           <OptionCards options={task.options} ticketCount={null} disabled={t.busy} onChoose={t.choose} />

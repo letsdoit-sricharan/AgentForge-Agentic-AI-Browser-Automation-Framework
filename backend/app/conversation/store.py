@@ -48,7 +48,11 @@ class TaskRow(Base):
     explore_job_id = Column(String(64), nullable=True)
     commit_job_id = Column(String(64), nullable=True)
     chosen = Column(JSON, nullable=True)
-    # Set only when the conversation ended without a job deciding it.
+    # "watch" (M19): the request waits for tickets to open instead of
+    # exploring at once. Set when the task is created.
+    kind = Column(String(16), nullable=True)
+    # Set only when the conversation ended without a job deciding it, or
+    # while a watch waits ("watching").
     outcome = Column(String(16), nullable=True)
     reply = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_now)
@@ -79,11 +83,12 @@ class Task:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     owner: str | None = None
+    kind: str | None = None
 
     @classmethod
     def _from_row(cls, row: TaskRow) -> "Task":
         return cls(
-            owner=row.owner,
+            owner=row.owner, kind=row.kind,
             id=row.id, version=row.version, plugin=row.plugin, draft=row.draft, question=row.question,
             messages=list(row.messages or []), today=row.today, explore_job_id=row.explore_job_id,
             commit_job_id=row.commit_job_id, chosen=row.chosen, outcome=row.outcome, reply=row.reply,
@@ -133,7 +138,7 @@ class TaskStore:
         return task
 
     def create(self, task_id: str, **fields: Any) -> Task:
-        values = _checked(fields, _MUTABLE | {"owner"})
+        values = _checked(fields, _MUTABLE | {"owner", "kind"})
         values.setdefault("messages", [])
         with self._sessions.begin() as s:
             row = TaskRow(id=task_id, version=1, **values)

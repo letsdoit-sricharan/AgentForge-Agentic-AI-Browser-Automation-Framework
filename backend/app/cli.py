@@ -197,7 +197,11 @@ def worker():
 
     configure_logging(settings)
     store = get_job_store()
-    job_worker = Worker(store, execute_job_in_browser, after_job=lambda: prune_screenshots(store))
+    from app.api.endpoints.tasks import watch_scheduler
+
+    scheduler = watch_scheduler()
+    job_worker = Worker(store, execute_job_in_browser, after_job=lambda: prune_screenshots(store),
+                        on_poll=scheduler.tick_if_due)
 
     async def main() -> None:
         stop = asyncio.Event()
