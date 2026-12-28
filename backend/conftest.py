@@ -64,6 +64,11 @@ def _install_network_guard() -> None:
 
 
 def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "file_db: the stores use SQLite files in the test's folder, not one shared in-memory connection "
+        "(for tests where a real server answers requests from several threads at once)",
+    )
     if os.environ.get("AGENTFORGE_ALLOW_NETWORK") != "1":
         _install_network_guard()
 
@@ -93,12 +98,27 @@ def no_llm_keys(monkeypatch):
     monkeypatch.setattr(settings, "LLM_FALLBACK_API_KEY", "")
 
 
+def _db_url(request, tmp_path, name: str) -> str:
+    """An empty database for one store of one test.
+
+    In memory by default: fast, and one connection shared by every thread
+    (StaticPool). That is only safe while one thread at a time uses it. Where
+    a real server answers a browser, several worker threads query at once and
+    sharing one sqlite3 connection crashed CI with a segfault (Python 3.13,
+    Linux): ``file_db`` tests get a file per store, so each thread opens its
+    own connection, as in production.
+    """
+    if request.node.get_closest_marker("file_db"):
+        return f"sqlite:///{(tmp_path / f'{name}.db').as_posix()}"
+    return "sqlite://"
+
+
 @pytest.fixture(autouse=True)
-def job_store():
+def job_store(request, tmp_path):
     """Every test gets its own empty in-memory job database, never agentforge.db."""
     from app.jobs.store import JobStore, set_job_store
 
-    store = JobStore("sqlite://")
+    store = JobStore(_db_url(request, tmp_path, "jobs"))
     set_job_store(store)
     yield store
     set_job_store(None)
@@ -114,11 +134,11 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
-def fix_store():
+def fix_store(request, tmp_path):
     """Every test gets its own empty recovery-fix cache (M11), never agentforge.db."""
     from app.recovery.fix_store import FixStore, set_fix_store
 
-    store = FixStore("sqlite://")
+    store = FixStore(_db_url(request, tmp_path, "fixes"))
     set_fix_store(store)
     yield store
     set_fix_store(None)
@@ -146,7 +166,7 @@ def log_files(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def user_store(monkeypatch):
+def user_store(request, tmp_path, monkeypatch):
     """Every test gets its own empty user store (M16), never agentforge.db,
     and no rate limits (tests/security turns them on where it tests them)."""
     from app.auth import UserStore, limiter, set_user_store
@@ -156,7 +176,7 @@ def user_store(monkeypatch):
     monkeypatch.setattr(settings, "RATE_LIMIT_TASKS_PER_MINUTE", 0)
     monkeypatch.setattr(settings, "RATE_LIMIT_SIGNIN_PER_MINUTE", 0)
     limiter.reset()
-    store = UserStore("sqlite://")
+    store = UserStore(_db_url(request, tmp_path, "users"))
     set_user_store(store)
     yield store
     set_user_store(None)
@@ -165,11 +185,11 @@ def user_store(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def task_store():
+def task_store(request, tmp_path):
     """Every test gets its own empty conversation store (M12), never agentforge.db."""
     from app.conversation.store import TaskStore, set_task_store
 
-    store = TaskStore("sqlite://")
+    store = TaskStore(_db_url(request, tmp_path, "tasks"))
     set_task_store(store)
     yield store
     set_task_store(None)
@@ -177,11 +197,11 @@ def task_store():
 
 
 @pytest.fixture(autouse=True)
-def preference_store():
+def preference_store(request, tmp_path):
     """Every test gets its own empty preference store (M18), never agentforge.db."""
     from app.preferences import PreferenceStore, set_preference_store
 
-    store = PreferenceStore("sqlite://")
+    store = PreferenceStore(_db_url(request, tmp_path, "preferences"))
     set_preference_store(store)
     yield store
     set_preference_store(None)
@@ -189,11 +209,11 @@ def preference_store():
 
 
 @pytest.fixture(autouse=True)
-def watch_store():
+def watch_store(request, tmp_path):
     """Every test gets its own empty watch store (M19), never agentforge.db."""
     from app.watches import WatchStore, set_watch_store
 
-    store = WatchStore("sqlite://")
+    store = WatchStore(_db_url(request, tmp_path, "watches"))
     set_watch_store(store)
     yield store
     set_watch_store(None)
@@ -201,11 +221,11 @@ def watch_store():
 
 
 @pytest.fixture(autouse=True)
-def notification_store():
+def notification_store(request, tmp_path):
     """Every test gets its own empty notification store (M19)."""
     from app.notifications import NotificationStore, set_notification_store
 
-    store = NotificationStore("sqlite://")
+    store = NotificationStore(_db_url(request, tmp_path, "notifications"))
     set_notification_store(store)
     yield store
     set_notification_store(None)

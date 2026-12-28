@@ -26,6 +26,10 @@ from app.core.config import settings
 from app.auth import get_user_store
 from tests.fixture_site import data
 
+# The browser sends requests in parallel: each store gets its own SQLite file
+# (see _db_url in backend/conftest.py).
+pytestmark = pytest.mark.file_db
+
 DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 TIMEOUT_MS = 60_000
 
@@ -68,7 +72,10 @@ def server(on_fixture_site):
     from app.main import app
 
     port = _free_port()
-    srv = uvicorn.Server(uvicorn.Config(_App(app, DIST), host="127.0.0.1", port=port, log_level="warning"))
+    # The plain asyncio loop, as on Windows: uvloop (Linux) is not needed here,
+    # and it was loaded when CI crashed.
+    config = uvicorn.Config(_App(app, DIST), host="127.0.0.1", port=port, log_level="warning", loop="asyncio")
+    srv = uvicorn.Server(config)
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 20
@@ -111,6 +118,13 @@ async def browser_page(request, tmp_path):
                 await _report_failure(page, tmp_path)
         finally:
             await browser.close()
+
+
+def test_every_store_is_a_file_here(job_store, task_store, user_store, watch_store, notification_store,
+                                    preference_store, fix_store):
+    """Guards the CI segfault fix: no store shares one in-memory connection."""
+    for store in (job_store, task_store, user_store, watch_store, notification_store, preference_store, fix_store):
+        assert store._engine.url.database, f"{type(store).__name__} is in memory"
 
 
 async def _explore_to_options(page, base: str, on_fixture_site) -> None:
